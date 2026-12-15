@@ -1,4 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "astro"
+  "framework": "astro",
+  "installCommand": "bunx bun@1.4.3 install",
+  "buildCommand": "bunx bun@1.4.3 run build"
 }
