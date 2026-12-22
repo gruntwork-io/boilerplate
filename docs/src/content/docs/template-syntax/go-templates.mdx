@@ -111,6 +111,8 @@ File and directory names can also use template syntax:
 com/{{ .PackageName }}/MyClass.java
 ```
 
+Each name must render to a path inside the output folder. For a dependency, this is the `output-folder` of the dependency. If a name renders to a path outside the output folder, for example `../config.txt`, Boilerplate stops with an error.
+
 ## Missing Keys
 
 By default, referencing an undefined variable causes an error. Control this with `--missing-key-action`:
