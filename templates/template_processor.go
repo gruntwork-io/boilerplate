@@ -969,6 +969,14 @@ func outPath(ctx context.Context, l logging.Logger, file string, opts *options.B
 		return "", err
 	}
 
+	if relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+		return "", PathOutsideOutputFolderErr{
+			TemplatePath: file,
+			Target:       filepath.Join(opts.OutputFolder, relPath),
+			OutputFolder: opts.OutputFolder,
+		}
+	}
+
 	return path.Join(opts.OutputFolder, relPath), nil
 }
 
@@ -1113,4 +1121,20 @@ func pathInAnySkipNotPath(canonicalPath string, skipFileList []ProcessedSkipFile
 	}
 
 	return false
+}
+
+// PathOutsideOutputFolderErr is returned when a template path renders to a path outside the output folder.
+type PathOutsideOutputFolderErr struct {
+	TemplatePath string
+	Target       string
+	OutputFolder string
+}
+
+func (err PathOutsideOutputFolderErr) Error() string {
+	return fmt.Sprintf(
+		"template path %s renders to %s, which is outside the output folder %s: change the name or the variables it uses",
+		err.TemplatePath,
+		err.Target,
+		err.OutputFolder,
+	)
 }
