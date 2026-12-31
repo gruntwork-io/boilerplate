@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/urfave/cli/v2"
 
@@ -14,6 +16,10 @@ import (
 // ParseCLIContext parses the command line context provided by the user and returns the BoilerplateOptions struct.
 // With --output-root it opens that folder, and creates it if it doesn't exist. The caller closes opts.OutputRoot.
 func ParseCLIContext(cliContext *cli.Context) (*options.BoilerplateOptions, error) {
+	if err := checkOutputRootRead(cliContext.Args().Slice()); err != nil {
+		return nil, err
+	}
+
 	vars, err := variables.ParseVars(cliContext.StringSlice(options.OptVar), cliContext.StringSlice(options.OptVarFile))
 	if err != nil {
 		return nil, err
@@ -80,6 +86,28 @@ func ParseCLIContext(cliContext *cli.Context) (*options.BoilerplateOptions, erro
 	}
 
 	return opts, nil
+}
+
+// checkOutputRootRead returns an ErrOutputRootOptionNotRead if --output-root is in args, the arguments that are left
+// after the flags. The first argument that isn't a flag ends the flags, and those after it are ignored. For this flag
+// that would mean a run that isn't confined, without a word about it.
+func checkOutputRootRead(args []string) error {
+	for _, arg := range args {
+		name, _, _ := strings.Cut(arg, "=")
+		if name != "-"+options.OptOutputRoot && name != "--"+options.OptOutputRoot {
+			continue
+		}
+
+		// If args starts with a flag, a -- ended the flags. That one isn't in args itself.
+		stoppedBy := options.RedactURL(args[0])
+		if len(stoppedBy) > 1 && strings.HasPrefix(stoppedBy, "-") {
+			stoppedBy = "--"
+		}
+
+		return fmt.Errorf("%w: the argument %q stopped the flags from being read, so --%s has to come before it", options.ErrOutputRootOptionNotRead, stoppedBy, options.OptOutputRoot)
+	}
+
+	return nil
 }
 
 // manifestPath returns the path that the manifest is written to, if opts.Manifest is set.

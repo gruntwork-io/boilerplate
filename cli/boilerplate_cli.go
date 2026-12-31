@@ -143,7 +143,7 @@ func runApp(cliContext *cli.Context) (err error) {
 	}
 
 	defer func() {
-		if closeErr := opts.OutputRoot.Close(); closeErr != nil {
+		if closeErr := options.CloseOutputRoot(opts.OutputRoot); closeErr != nil {
 			err = errors.Join(err, closeErr)
 		}
 	}()
@@ -169,7 +169,7 @@ func runApp(cliContext *cli.Context) (err error) {
 		m := manifest.NewManifest(opts.TemplateURL, opts.OutputFolder, result.SourceChecksum, files, result.Variables, result.Dependencies)
 
 		writeFile := func(name string, data []byte, perm os.FileMode) error {
-			return opts.OutputRoot.WriteFile(name, data, perm, opts.TemplateURL)
+			return options.WriteFile(opts.OutputRoot, name, data, perm, opts.TemplateURL)
 		}
 
 		if err := manifest.WriteManifestWith(manifestPath(opts), m, writeFile); err != nil {

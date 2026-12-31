@@ -242,19 +242,52 @@ func TestProcessTemplateKeepsFilesWrittenBeforeRefusal(t *testing.T) {
 	requireFileContent(t, filepath.Join(outputDir, "a.txt"), "new")
 }
 
+func TestProcessTemplateHidesPasswordWhenDependencyIsRefused(t *testing.T) {
+	t.Parallel()
+
+	root, templateDir, outputDir := newTemplateLayout(t)
+	writeFiles(t, root, map[string]string{
+		"template/boilerplate.yml": dependencyConfig,
+		"dep/boilerplate.yml":      "",
+	})
+
+	err := runTemplateURLInRoot(
+		t,
+		"git::https://user:s3cr3t@example.com/x.git",
+		templateDir,
+		outputDir,
+		outputDir,
+		map[string]any{"Folder": "../outside"},
+	)
+
+	requireRefusal(t, err, options.OutsideOutputRootErr{
+		Path:     filepath.Join(filepath.Dir(outputDir), "outside"),
+		Root:     outputDir,
+		Template: "git::https://user:redacted@example.com/x.git",
+	})
+	assert.NotContains(t, err.Error(), "s3cr3t")
+}
+
 // runTemplateInRoot is runTemplate with outputRootDir as the output root.
 func runTemplateInRoot(t *testing.T, templateDir, outputDir, outputRootDir string, vars map[string]any) error {
 	t.Helper()
 
-	outputRoot, err := options.OpenOutputRoot(outputRootDir, templateURL)
+	return runTemplateURLInRoot(t, templateURL, templateDir, outputDir, outputRootDir, vars)
+}
+
+// runTemplateURLInRoot is runTemplateInRoot with url as the URL of the template.
+func runTemplateURLInRoot(t *testing.T, url, templateDir, outputDir, outputRootDir string, vars map[string]any) error {
+	t.Helper()
+
+	outputRoot, err := options.OpenOutputRoot(outputRootDir, url)
 	require.NoError(t, err)
 
 	defer func() {
-		require.NoError(t, outputRoot.Close())
+		require.NoError(t, options.CloseOutputRoot(outputRoot))
 	}()
 
 	opts := testutil.CreateTestOptionsWithOutput(templateDir, outputDir)
-	opts.TemplateURL = templateURL
+	opts.TemplateURL = url
 	opts.OutputRoot = outputRoot
 	opts.Vars = vars
 

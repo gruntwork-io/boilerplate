@@ -2,11 +2,14 @@ package options_test
 
 import (
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	getter "github.com/hashicorp/go-getter"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -22,7 +25,7 @@ func TestOpenOutputRootCreatesMissingFolder(t *testing.T) {
 
 	outputRoot, err := options.OpenOutputRoot(dir, templateURL, filepath.Join(dir, "output"))
 	require.NoError(t, err)
-	require.NoError(t, outputRoot.Close())
+	require.NoError(t, options.CloseOutputRoot(outputRoot))
 	assert.DirExists(t, dir)
 }
 
@@ -81,10 +84,10 @@ func TestOutputRootRefusesPathOutside(t *testing.T) {
 	outside := dir + "-outside"
 	want := options.OutsideOutputRootErr{Path: outside, Root: dir, Template: templateURL}
 
-	requireRefusal(t, outputRoot.MkdirAll(outside, 0o755, templateURL), want)
+	requireRefusal(t, options.MkdirAll(outputRoot, outside, 0o755, templateURL), want)
 	assert.NoDirExists(t, outside)
 
-	requireRefusal(t, outputRoot.WriteFile(outside, []byte("new"), 0o644, templateURL), want)
+	requireRefusal(t, options.WriteFile(outputRoot, outside, []byte("new"), 0o644, templateURL), want)
 	assert.NoFileExists(t, outside)
 }
 
@@ -116,7 +119,7 @@ func TestOutputRootRefusesWindowsPath(t *testing.T) {
 			absPath, err := filepath.Abs(tc.path)
 			require.NoError(t, err)
 
-			err = outputRoot.Check(tc.path, templateURL)
+			err = options.CheckOutput(outputRoot, tc.path, templateURL)
 			requireRefusal(t, err, options.OutsideOutputRootErr{Path: absPath, Root: dir, Template: templateURL})
 		})
 	}
@@ -128,8 +131,8 @@ func TestOutputRootWritesNameThatStartsWithTwoDots(t *testing.T) {
 	outputRoot, dir := openOutputRoot(t)
 	file := filepath.Join(dir, "..file")
 
-	require.NoError(t, outputRoot.Check(file, templateURL))
-	require.NoError(t, outputRoot.WriteFile(file, []byte("new"), 0o644, templateURL))
+	require.NoError(t, options.CheckOutput(outputRoot, file, templateURL))
+	require.NoError(t, options.WriteFile(outputRoot, file, []byte("new"), 0o644, templateURL))
 	requireFileContent(t, file, "new")
 }
 
@@ -139,7 +142,7 @@ func TestOutputRootWritesFileWithSetuidMode(t *testing.T) {
 	outputRoot, dir := openOutputRoot(t)
 	file := filepath.Join(dir, "file.sh")
 
-	require.NoError(t, outputRoot.WriteFile(file, []byte("new"), 0o755|os.ModeSetuid, templateURL))
+	require.NoError(t, options.WriteFile(outputRoot, file, []byte("new"), 0o755|os.ModeSetuid, templateURL))
 	requireFileContent(t, file, "new")
 }
 
@@ -151,11 +154,59 @@ func TestNilOutputRootWritesAnywhere(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "a", "b")
 	file := filepath.Join(folder, "file.txt")
 
-	require.NoError(t, outputRoot.Check(file, templateURL))
-	require.NoError(t, outputRoot.MkdirAll(folder, 0o755, templateURL))
-	require.NoError(t, outputRoot.WriteFile(file, []byte("new"), 0o644, templateURL))
-	require.NoError(t, outputRoot.Close())
+	require.NoError(t, options.CheckOutput(outputRoot, file, templateURL))
+	require.NoError(t, options.MkdirAll(outputRoot, folder, 0o755, templateURL))
+	require.NoError(t, options.WriteFile(outputRoot, file, []byte("new"), 0o644, templateURL))
+	require.NoError(t, options.CloseOutputRoot(outputRoot))
 	requireFileContent(t, file, "new")
+}
+
+func TestRedactURLMatchesGoGetter(t *testing.T) {
+	t.Parallel()
+
+	// These are the parameters that go-getter reads from a URL, sorted, because its RedactURL sorts them.
+	params := []string{
+		"archive",
+		"aws_access_key_id",
+		"aws_access_key_secret",
+		"aws_access_token",
+		"aws_profile",
+		"checksum",
+		"depth",
+		"filename",
+		"ref",
+		"region",
+		"rev",
+		"sshkey",
+		"version",
+	}
+
+	testCases := []struct {
+		name string
+		url  string
+	}{
+		{name: "password", url: "https://user:s3cr3t@example.com/x.git?ref=v1"},
+		{name: "user without password", url: "ssh://git@example.com/x.git"},
+		{name: "query parameters", url: "https://example.com/x.git?" + strings.Join(params, "=value&") + "=value"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			parsed, err := url.Parse(tc.url)
+			require.NoError(t, err)
+			assert.Equal(t, "git::"+getter.RedactURL(parsed), options.RedactURL("git::"+tc.url))
+		})
+	}
+}
+
+func TestRedactURLKeepsPlainPath(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{"../template", "/templates/a:b@c", `C:\templates\a@b`} {
+		assert.Equal(t, path, options.RedactURL(path))
+	}
 }
 
 // openOutputRoot opens a new folder as the output root, and closes it when the test and its subtests end. Its parent
@@ -169,7 +220,7 @@ func openOutputRoot(t *testing.T) (*options.OutputRoot, string) {
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		require.NoError(t, outputRoot.Close())
+		require.NoError(t, options.CloseOutputRoot(outputRoot))
 	})
 
 	return outputRoot, dir

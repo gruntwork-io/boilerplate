@@ -24,7 +24,7 @@ const OptIncludeBundle = "include-bundle"
 // BoilerplateOptions represents the command-line options for the boilerplate app
 type BoilerplateOptions struct {
 	// OutputRoot is nil if writes aren't confined. Whoever opened it closes it.
-	OutputRoot              *OutputRoot
+	OutputRoot              *OutputRoot `json:"-" yaml:"-"`
 	Vars                    map[string]any
 	ShellCommandAnswers     map[string]bool
 	OnMissingConfig         MissingConfigAction
@@ -95,6 +95,7 @@ var (
 	ErrTemplateURLOptionCannotBeEmpty  = fmt.Errorf("The --%s option cannot be empty", OptTemplateURL)
 	ErrOutputFolderOptionCannotBeEmpty = fmt.Errorf("The --%s option cannot be empty", OptOutputFolder)
 	ErrOutputRootOptionCannotBeEmpty   = fmt.Errorf("The --%s option cannot be empty", OptOutputRoot)
+	ErrOutputRootOptionNotRead         = fmt.Errorf("The --%s option was not read", OptOutputRoot)
 )
 
 type InvalidMissingKeyAction string

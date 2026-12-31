@@ -5,14 +5,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 )
 
-// OutputRoot confines writes to one folder, symlinks included. A nil *OutputRoot confines nothing: its methods do what
-// package os does.
+// OutputRoot confines writes to one folder, symlinks included. A nil *OutputRoot confines nothing: the functions that
+// take one then do what package os does.
 //
-// Its methods take the path as package os would: absolute, or relative to the working directory. The template they take
-// is the one the write comes from, and is only used in the error. They are safe for concurrent use.
+// Those functions take the path as package os would: absolute, or relative to the working directory. The template they
+// take is the one the write comes from, and is only used in the error. They are safe for concurrent use.
+//
+// They aren't methods, and OutputRoot has no exported method or field, because templates get the options as
+// .This.Options. A template can call any exported method it finds there, and so could write files itself.
 type OutputRoot struct {
 	root *os.Root
 	// errEscape is the error os.Root gives for a path that leaves the root. Package os doesn't export it.
@@ -27,7 +32,7 @@ func OpenOutputRoot(dir, template string, outputs ...string) (*OutputRoot, error
 		return nil, ErrOutputRootOptionCannotBeEmpty
 	}
 
-	absDir, err := filepath.Abs(dir)
+	absDir, err := absPath(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +71,7 @@ func OpenOutputRoot(dir, template string, outputs ...string) (*OutputRoot, error
 	}
 
 	for _, output := range outputs {
-		if err := outputRoot.Check(output, template); err != nil {
+		if err := CheckOutput(outputRoot, output, template); err != nil {
 			return nil, errors.Join(err, root.Close())
 		}
 	}
@@ -74,8 +79,8 @@ func OpenOutputRoot(dir, template string, outputs ...string) (*OutputRoot, error
 	return outputRoot, nil
 }
 
-// Close closes the root. Writes through it fail from then on.
-func (r *OutputRoot) Close() error {
+// CloseOutputRoot closes r. Writes through it fail from then on.
+func CloseOutputRoot(r *OutputRoot) error {
 	if r == nil {
 		return nil
 	}
@@ -83,9 +88,9 @@ func (r *OutputRoot) Close() error {
 	return r.root.Close()
 }
 
-// Check returns an OutsideOutputRootErr if a write to path would be refused, and nil if not. A path that can't be
+// CheckOutput returns an OutsideOutputRootErr if a write to path would be refused, and nil if not. A path that can't be
 // written for another reason passes, and the write reports it.
-func (r *OutputRoot) Check(path, template string) error {
+func CheckOutput(r *OutputRoot, path, template string) error {
 	if r == nil {
 		return nil
 	}
@@ -102,8 +107,8 @@ func (r *OutputRoot) Check(path, template string) error {
 	return nil
 }
 
-// MkdirAll is os.MkdirAll, except that it returns an OutsideOutputRootErr for a path outside the root.
-func (r *OutputRoot) MkdirAll(path string, perm os.FileMode, template string) error {
+// MkdirAll is os.MkdirAll, except that it returns an OutsideOutputRootErr for a path outside r.
+func MkdirAll(r *OutputRoot, path string, perm os.FileMode, template string) error {
 	if r == nil {
 		return os.MkdirAll(path, perm)
 	}
@@ -116,8 +121,8 @@ func (r *OutputRoot) MkdirAll(path string, perm os.FileMode, template string) er
 	return r.nameRefusal(r.root.MkdirAll(name, perm), name, template)
 }
 
-// WriteFile is os.WriteFile, except that it returns an OutsideOutputRootErr for a path outside the root.
-func (r *OutputRoot) WriteFile(path string, data []byte, perm os.FileMode, template string) error {
+// WriteFile is os.WriteFile, except that it returns an OutsideOutputRootErr for a path outside r.
+func WriteFile(r *OutputRoot, path string, data []byte, perm os.FileMode, template string) error {
 	if r == nil {
 		return os.WriteFile(path, data, perm)
 	}
@@ -133,16 +138,16 @@ func (r *OutputRoot) WriteFile(path string, data []byte, perm os.FileMode, templ
 
 // nameInRoot returns path relative to the root, as os.Root takes it. It looks at the path alone, not at symlinks.
 func (r *OutputRoot) nameInRoot(path, template string) (string, error) {
-	absPath, err := filepath.Abs(path)
+	absOutput, err := absPath(path)
 	if err != nil {
 		return "", err
 	}
 
 	// Rel fails if the two are on different Windows volumes. filepath.IsLocal would also reject the names that Windows
 	// reserves, which aren't outside the root: os.Root refuses those itself.
-	name, err := filepath.Rel(r.dir, absPath)
-	if err != nil || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
-		return "", OutsideOutputRootErr{Path: absPath, Root: r.dir, Template: template}
+	name, err := filepath.Rel(r.dir, absOutput)
+	if err != nil || startsWithParent(name) {
+		return "", r.newRefusal(nil, absOutput, template)
 	}
 
 	return name, nil
@@ -154,10 +159,65 @@ func (r *OutputRoot) nameRefusal(err error, name, template string) error {
 		return err
 	}
 
-	return OutsideOutputRootErr{Err: err, Path: filepath.Join(r.dir, name), Root: r.dir, Template: template}
+	return r.newRefusal(err, filepath.Join(r.dir, name), template)
+}
+
+// newRefusal is the only place that makes an OutsideOutputRootErr, so that none of them shows a password.
+func (r *OutputRoot) newRefusal(err error, path, template string) OutsideOutputRootErr {
+	return OutsideOutputRootErr{Err: err, Path: path, Root: r.dir, Template: RedactURL(template)}
+}
+
+// absPath is filepath.Abs, except for a relative path that climbs out of the working directory. Abs resolves its ".."
+// in the text of $PWD. The operating system goes up from the real folder, which is a different one if the working
+// directory was entered through a symlink. With Abs, a run with an output root would then write to another folder than
+// one without.
+func absPath(path string) (string, error) {
+	// Windows resolves ".." in the text itself. EvalSymlinks would also turn short names such as RUNNER~1 into long ones.
+	if runtime.GOOS == "windows" {
+		return filepath.Abs(path)
+	}
+
+	path = filepath.Clean(path)
+	if !startsWithParent(path) {
+		return filepath.Abs(path)
+	}
+
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+
+	realWorkingDir, err := filepath.EvalSymlinks(workingDir)
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(realWorkingDir, path), nil
+}
+
+// startsWithParent reports whether path, which is relative and clean, leads out of the folder it is relative to.
+func startsWithParent(path string) bool {
+	return path == ".." || strings.HasPrefix(path, ".."+string(filepath.Separator))
+}
+
+var (
+	// urlPassword matches from the :// up to the last @ of the host part. The group is all but the password and the @.
+	urlPassword = regexp.MustCompile(`(://[^/?#:]*:)[^/?#]*@`)
+	// urlSecretParam has the names in redactedParams, which go-getter doesn't export, from its url.go at v1.8.10.
+	urlSecretParam = regexp.MustCompile(`([?&](?:sshkey|aws_access_key_id|aws_access_key_secret|aws_access_token)=)[^&#]*`)
+)
+
+// RedactURL replaces the secrets that go-getter's RedactURL does, a password and some query parameters, and leaves the
+// rest of text as it is. It doesn't parse text, which can be a file path, a URL with a prefix such as git::, one of the
+// form git@host:path, or no valid URL.
+func RedactURL(text string) string {
+	text = urlPassword.ReplaceAllString(text, "${1}redacted@")
+
+	return urlSecretParam.ReplaceAllString(text, "${1}redacted")
 }
 
 // OutsideOutputRootErr is returned when a template would write outside the output root. Path and Root are absolute.
+// Template is a file path, or a template URL as RedactURL returns it.
 type OutsideOutputRootErr struct {
 	// Err is nil if Path itself is outside Root. If Path is below Root, it's the error with which os.Root refused it,
 	// for a symlink or for a name that Windows reserves.

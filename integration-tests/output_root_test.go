@@ -1,15 +1,21 @@
 package integrationtests_test
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/gruntwork-io/boilerplate/cli"
 	"github.com/gruntwork-io/boilerplate/internal/fileutil"
@@ -346,6 +352,295 @@ func TestOutputRootKeepsExampleOutput(t *testing.T) {
 	}
 }
 
+// Templates get the options as .This.Options. A method of the output root would let them write files anywhere, and
+// --no-hooks and --no-shell wouldn't stop that.
+func TestTemplateCannotCallOutputRoot(t *testing.T) {
+	t.Parallel()
+
+	// The arguments fit the functions of package options. If one of those became a method again, its call would succeed.
+	testCases := []struct {
+		name string
+		call string
+	}{
+		{name: "WriteFile", call: `WriteFile .Target ((now).AppendFormat nil "written") 0o644 "file.txt"`},
+		{name: "MkdirAll", call: `MkdirAll .Target 0o755 "file.txt"`},
+		{name: "Check", call: `Check .Target "file.txt"`},
+		{name: "Close", call: `Close`},
+	}
+
+	for _, tc := range testCases {
+		for _, withRoot := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s with output root %t", tc.name, withRoot), func(t *testing.T) {
+				t.Parallel()
+
+				dir := t.TempDir()
+				templateDir := filepath.Join(dir, "template")
+				rootDir := filepath.Join(dir, "root")
+
+				writeFiles(t, templateDir, map[string]string{
+					"boilerplate.yml": "",
+					"file.txt":        "{{ .This.Options.OutputRoot." + tc.call + " }}",
+				})
+
+				args := []string{
+					"--template-url", templateDir,
+					"--output-folder", filepath.Join(rootDir, "output"),
+					"--var", "Target=" + filepath.Join(rootDir, "target"),
+					"--no-hooks",
+					"--no-shell",
+				}
+				if withRoot {
+					args = append(args, "--output-root", rootDir)
+				}
+
+				err := runCLI(args...)
+
+				tree := readTree(t, dir)
+				assert.NotContains(t, tree, "root/target")
+				assert.NotContains(t, tree, "root/output/file.txt")
+
+				var execErr template.ExecError
+				require.ErrorAs(t, err, &execErr)
+			})
+		}
+	}
+}
+
+func TestTemplateOptionsLeaveOutOutputRoot(t *testing.T) {
+	t.Parallel()
+
+	// The YAML encoder writes field names in lower case.
+	testCases := []struct {
+		helper       string
+		outputFolder string
+		outputRoot   string
+	}{
+		{helper: "toJson", outputFolder: "OutputFolder", outputRoot: "OutputRoot"},
+		{helper: "toYaml", outputFolder: "outputfolder", outputRoot: "outputroot"},
+	}
+
+	for _, tc := range testCases {
+		for _, withRoot := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s with output root %t", tc.helper, withRoot), func(t *testing.T) {
+				t.Parallel()
+
+				dir := t.TempDir()
+				templateDir := filepath.Join(dir, "template")
+				outputDir := filepath.Join(dir, "output")
+
+				writeFiles(t, templateDir, map[string]string{
+					"boilerplate.yml": "",
+					"options.txt":     "{{ " + tc.helper + " .This.Options }}",
+				})
+
+				args := []string{"--template-url", templateDir, "--output-folder", outputDir}
+				if withRoot {
+					args = append(args, "--output-root", outputDir)
+				}
+
+				require.NoError(t, runCLI(args...))
+
+				content, err := os.ReadFile(filepath.Join(outputDir, "options.txt"))
+				require.NoError(t, err)
+
+				// JSON is YAML too.
+				var fields map[string]any
+				require.NoError(t, yaml.Unmarshal(content, &fields))
+				assert.Contains(t, fields, tc.outputFolder)
+				assert.NotContains(t, fields, tc.outputRoot)
+			})
+		}
+	}
+}
+
+func TestOutputRootAfterStrayArgumentIsError(t *testing.T) {
+	t.Parallel()
+
+	// A flag that ends in = has its value in the same argument.
+	testCases := []struct {
+		name  string
+		stray string
+		flag  string
+		named string
+	}{
+		{name: "two dashes", stray: "true", flag: "--output-root", named: "true"},
+		{name: "one dash", stray: "true", flag: "-output-root", named: "true"},
+		{name: "two dashes and =", stray: "true", flag: "--output-root=", named: "true"},
+		{name: "one dash and =", stray: "true", flag: "-output-root=", named: "true"},
+		{name: "empty stray argument", stray: "", flag: "--output-root", named: ""},
+		{
+			name:  "stray template URL with a password",
+			stray: "git::https://user:s3cr3t@127.0.0.1:1/x.git",
+			flag:  "--output-root",
+			named: "git::https://user:redacted@127.0.0.1:1/x.git",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			templateDir := filepath.Join(dir, "template")
+			rootDir := filepath.Join(dir, "root")
+
+			writeFiles(t, templateDir, map[string]string{"boilerplate.yml": "", "file.txt": "outside"})
+
+			before := readTree(t, dir)
+
+			args := []string{"--template-url", templateDir, "--output-folder", filepath.Join(dir, "outside"), tc.stray}
+			if strings.HasSuffix(tc.flag, "=") {
+				args = append(args, tc.flag+rootDir)
+			} else {
+				args = append(args, tc.flag, rootDir)
+			}
+
+			err := runCLI(args...)
+
+			assert.Equal(t, before, readTree(t, dir))
+			require.ErrorIs(t, err, options.ErrOutputRootOptionNotRead)
+			require.ErrorContains(t, err, strconv.Quote(tc.named))
+			assert.NotContains(t, err.Error(), "s3cr3t")
+		})
+	}
+}
+
+func TestOtherFlagAfterStrayArgumentIsStillIgnored(t *testing.T) {
+	t.Parallel()
+
+	markerConfig := markerConfigUnix
+	if runtime.GOOS == "windows" {
+		markerConfig = markerConfigWindows
+	}
+
+	dir := t.TempDir()
+	templateDir := filepath.Join(dir, "template")
+	outputDir := filepath.Join(dir, "output")
+
+	writeFiles(t, templateDir, map[string]string{"boilerplate.yml": markerConfig, "file.txt": "inside"})
+
+	require.NoError(t, runCLI("--template-url", templateDir, "--output-folder", outputDir, "true", "--no-hooks"))
+	assert.FileExists(t, filepath.Join(outputDir, "file.txt"))
+	assert.FileExists(t, filepath.Join(templateDir, "hook-ran"))
+}
+
+// Each run has its own copy of these folders, and enters its working directory through the link:
+//
+//	link -> real/deep   the working directory
+//	gen                 what ../gen is in the text of the working directory's path
+//	real/gen            what ../gen is for the operating system, except on Windows
+//
+// t.Chdir also sets PWD, as a shell does. It doesn't allow parallel tests.
+func TestOutputRootWritesWhereRunWithoutItDoes(t *testing.T) {
+	// A root that starts with a slash is below the folder that holds all of these.
+	testCases := []struct {
+		name  string
+		root  string
+		wrote string
+		args  []string
+	}{
+		{
+			name:  "root and output folder",
+			root:  "../gen",
+			wrote: "real/gen/file.txt",
+			args:  []string{"--template-url", "template", "--output-folder", "../gen"},
+		},
+		{
+			name:  "dependency",
+			root:  "/",
+			wrote: "real/gen/file.txt",
+			args:  []string{"--template-url", "parent", "--output-folder", "."},
+		},
+		{
+			name:  "manifest in the output folder",
+			root:  "../gen",
+			wrote: "real/gen/" + manifest.DefaultManifestFilename,
+			args:  []string{"--template-url", "template", "--output-folder", "../gen", "--manifest"},
+		},
+		{
+			name:  "manifest file",
+			root:  "/",
+			wrote: "real/gen/manifest.json",
+			args:  []string{"--template-url", "template", "--output-folder", ".", "--manifest-file", "../gen/manifest.json"},
+		},
+		{
+			name:  "output folder below a root that is spelled through the link",
+			root:  "/link",
+			wrote: "real/deep/out/file.txt",
+			args:  []string{"--template-url", "template", "--output-folder", "out"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			withoutRoot := newLinkedLayout(t)
+			t.Chdir(filepath.Join(withoutRoot, "link"))
+			require.NoError(t, runCLI(tc.args...))
+
+			withRoot := newLinkedLayout(t)
+			before := readTree(t, filepath.Join(withRoot, "gen"))
+
+			root := tc.root
+			if strings.HasPrefix(root, "/") {
+				root = filepath.Join(withRoot, root)
+			}
+
+			t.Chdir(filepath.Join(withRoot, "link"))
+
+			err := runCLI(append(tc.args, "--output-root", root)...)
+
+			for _, folder := range []string{"gen", "real"} {
+				want := readTreeWithoutTimestamps(t, filepath.Join(withoutRoot, folder))
+				assert.Equal(t, want, readTreeWithoutTimestamps(t, filepath.Join(withRoot, folder)))
+			}
+
+			// Windows does resolve .. in the text of the path, so there both runs write to gen.
+			if runtime.GOOS != "windows" {
+				assert.FileExists(t, filepath.Join(withRoot, tc.wrote))
+				assert.Equal(t, before, readTree(t, filepath.Join(withRoot, "gen")))
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestOutputRootRefusalHidesPassword(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name         string
+		outputFolder string
+		manifestFile string
+		refused      string
+	}{
+		{name: "output folder", outputFolder: "outside", manifestFile: "root/manifest.json", refused: "outside"},
+		{name: "manifest file", outputFolder: "root/output", manifestFile: "outside.json", refused: "outside.json"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+
+			// The refusal comes before the template is fetched. Nothing listens on this port.
+			err := runCLI(
+				"--template-url", "git::https://user:s3cr3t@127.0.0.1:1/x.git",
+				"--output-root", filepath.Join(dir, "root"),
+				"--output-folder", filepath.Join(dir, tc.outputFolder),
+				"--manifest-file", filepath.Join(dir, tc.manifestFile),
+			)
+
+			var outsideErr options.OutsideOutputRootErr
+			require.ErrorAs(t, err, &outsideErr)
+			assert.Equal(t, filepath.Join(dir, tc.refused), outsideErr.Path)
+			assert.Equal(t, "git::https://user:redacted@127.0.0.1:1/x.git", outsideErr.Template)
+			assert.NotContains(t, err.Error(), "s3cr3t")
+		})
+	}
+}
+
 // runCLI runs boilerplate with --non-interactive, which also runs every hook and shell command without asking.
 func runCLI(args ...string) error {
 	return cli.CreateBoilerplateCli().Run(append([]string{"boilerplate", "--non-interactive"}, args...))
@@ -359,6 +654,49 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filePath), 0o755))
 		require.NoError(t, os.WriteFile(filePath, []byte(content), 0o644))
 	}
+}
+
+// newLinkedLayout creates the folders that TestOutputRootWritesWhereRunWithoutItDoes describes, and returns the one that
+// holds them. It skips the test if Windows doesn't let this user create symlinks.
+func newLinkedLayout(t *testing.T) string {
+	t.Helper()
+
+	// On macOS the temp folder is itself below a link. An absolute root has to be spelled as the operating system
+	// spells ../gen.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	writeFiles(t, dir, map[string]string{
+		"gen/file.txt":                       "original",
+		"real/gen/other.txt":                 "original",
+		"real/deep/template/boilerplate.yml": "",
+		"real/deep/template/file.txt":        "new",
+		"real/deep/parent/boilerplate.yml":   "dependencies:\n  - name: dep\n    template-url: ../template\n    output-folder: ../gen\n",
+	})
+
+	err = os.Symlink(filepath.Join("real", "deep"), filepath.Join(dir, "link"))
+	if err != nil && runtime.GOOS == "windows" {
+		t.Skipf("skipping because Windows didn't create a symlink: %v", err)
+	}
+
+	require.NoError(t, err)
+
+	return dir
+}
+
+// readTreeWithoutTimestamps is readTree without the lines in which a manifest gives the time of its run.
+func readTreeWithoutTimestamps(t *testing.T, dir string) map[string]treeEntry {
+	t.Helper()
+
+	timestamp := regexp.MustCompile(`(?m)^.*\bTimestamp\b.*$`)
+	tree := readTree(t, dir)
+
+	for name, entry := range tree {
+		entry.content = timestamp.ReplaceAllString(entry.content, "")
+		tree[name] = entry
+	}
+
+	return tree
 }
 
 type treeEntry struct {
