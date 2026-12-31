@@ -56,7 +56,39 @@ boilerplate [options]
 | `--disable-dependency-prompt` | `false` | Skip confirmation prompts for dependencies (keeps variable prompts) |
 | `--no-hooks` | `false` | Don't execute any hooks |
 | `--no-shell` | `false` | Don't execute shell helpers (returns `"replace-me"` instead) |
+| `--output-root PATH` | None | Refuse to write output outside this folder. Without it, writes aren't confined. See [`--output-root`](#--output-root) |
 | `--parallelism` | Number of CPUs | Maximum number of concurrent parallel operations Boilerplate will perform. Use `--parallelism=1` to disable concurrency |
+
+### `--output-root`
+
+Use `--output-root` to keep a template's output inside one folder, for example when you don't control the template:
+
+```bash
+boilerplate \
+  --template-url ./third-party-template \
+  --output-folder ./generated/my-service \
+  --output-root ./generated \
+  --no-hooks \
+  --no-shell
+```
+
+Boilerplate stops with an error before it writes to a path that leaves the output root through `..`, an absolute path, or a symlink. That covers:
+
+- `--output-folder` and `--manifest-file`. These are checked first, before anything is rendered, run, or created.
+- The `output-folder` of every dependency, including nested ones.
+- Symlinks that are already in the output. A symlink with an absolute target is refused even when it points inside the root.
+
+File names in a template have their own check, which is always on. See [Dynamic File Names](/template-syntax/go-templates/#dynamic-file-names).
+
+<Aside type="caution">
+`--output-root` only confines the output that Boilerplate itself writes. Hooks and the `shell` helper run arbitrary commands, and those can write anywhere. If you don't trust a template, pass `--no-hooks` and `--no-shell` too.
+
+Hard links aren't confined either. If a file in the output root is hard-linked to a file outside it, overwriting one changes both.
+</Aside>
+
+Files written inside the root before a refusal stay there. No manifest is written after a refusal.
+
+The root is created if it doesn't exist. A relative path, for the root or for `--manifest-file`, is relative to the current directory. Spell the root and the output folder the same way, because their absolute paths are compared as text. On macOS, `/tmp/x` and `/private/tmp/x` are the same folder but count as different.
 
 ## Manifest Flags
 
