@@ -98,3 +98,118 @@ variables:
 	require.NoError(t, err)
 	assert.Equal(t, "5.0", got)
 }
+
+// The CLI hands every dependency the caller's own number, however often a
+// template on the way redeclares the name. The expected texts are the CLI's for
+// the same templates in folders beside the root.
+func TestRenderFileFromFS_RedeclaredIntStaysIntForDependencies(t *testing.T) {
+	t.Parallel()
+
+	const floatEntry = "{name: X, type: float, reference: X}"
+
+	testCases := []struct {
+		name string
+		// child and grandchild are the variables blocks of the two templates
+		// below the root.
+		child      string
+		grandchild string
+		// toGrandchild and toLeaf are the variables blocks of the dependencies
+		// on those names.
+		toGrandchild string
+		toLeaf       string
+	}{
+		{name: "redeclared as string", child: "{name: X, type: string}", toGrandchild: floatEntry},
+		{name: "redeclared with no type", child: "{name: X}", toGrandchild: floatEntry},
+		{name: "no entry", child: "{name: X, type: string}"},
+		{name: "int entry", child: "{name: X, type: string}", toGrandchild: "{name: X, type: int, reference: X}"},
+		{name: "float entry one dependency later", child: "{name: X, type: string}", toLeaf: floatEntry},
+		{name: "int entry before the float entry", child: "{name: X, type: string}", toGrandchild: "{name: X, type: int, reference: X}", toLeaf: floatEntry},
+		{name: "redeclared as string twice", child: "{name: X, type: string}", grandchild: "{name: X, type: string}", toLeaf: floatEntry},
+		{name: "float entry before the second redeclaration", child: "{name: X, type: string}", toGrandchild: floatEntry, grandchild: "{name: X, type: string}", toLeaf: floatEntry},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{
+				"boilerplate.yml": &fstest.MapFile{Data: []byte(`
+variables:
+  - name: X
+    type: int
+dependencies:
+  - name: child
+    template-url: ./child
+    output-folder: child
+`)},
+				"child/boilerplate.yml": &fstest.MapFile{Data: []byte(`
+variables: [` + testCase.child + `]
+dependencies:
+  - name: grandchild
+    template-url: ./grandchild
+    output-folder: grandchild
+    variables: [` + testCase.toGrandchild + `]
+`)},
+				"child/grandchild/boilerplate.yml": &fstest.MapFile{Data: []byte(`
+variables: [` + testCase.grandchild + `]
+dependencies:
+  - name: leaf
+    template-url: ./leaf
+    output-folder: leaf
+    variables: [` + testCase.toLeaf + `]
+`)},
+				"child/grandchild/leaf/boilerplate.yml": &fstest.MapFile{Data: []byte("variables: []")},
+				"child/grandchild/leaf/out.txt":         &fstest.MapFile{Data: []byte(`{{ .X }} {{ printf "%03d" .X }} {{ eq .X 5 }}`)},
+			}
+
+			for value, expected := range map[int]string{5: "5 005 true", 1000000: "1000000 1000000 false"} {
+				got, err := renderFile(t, fsys, "child/grandchild/leaf/out.txt", map[string]any{"X": value})
+				require.NoError(t, err)
+				assert.Equal(t, expected, got, "X is %d", value)
+			}
+		})
+	}
+}
+
+// A reference under another name gives the string that the referring template
+// sees, and the CLI hands that string on to every dependency below, even when
+// the caller's number was an int further up.
+func TestRenderFileFromFS_RedeclaredIntIsStringByReference(t *testing.T) {
+	t.Parallel()
+
+	fsys := fstest.MapFS{
+		"boilerplate.yml": &fstest.MapFile{Data: []byte(`
+variables:
+  - name: X
+    type: int
+dependencies:
+  - name: child
+    template-url: ./child
+    output-folder: child
+`)},
+		"child/boilerplate.yml": &fstest.MapFile{Data: []byte(`
+variables:
+  - name: X
+    type: string
+dependencies:
+  - name: grandchild
+    template-url: ./grandchild
+    output-folder: grandchild
+    variables:
+      - name: Z
+        reference: X
+`)},
+		"child/grandchild/boilerplate.yml": &fstest.MapFile{Data: []byte(`
+dependencies:
+  - name: leaf
+    template-url: ./leaf
+    output-folder: leaf
+`)},
+		"child/grandchild/leaf/boilerplate.yml": &fstest.MapFile{Data: []byte("variables: []")},
+		"child/grandchild/leaf/out.txt":         &fstest.MapFile{Data: []byte(`{{ printf "%s" .Z }}`)},
+	}
+
+	got, err := renderFile(t, fsys, "child/grandchild/leaf/out.txt", map[string]any{"X": 5})
+	require.NoError(t, err)
+	assert.Equal(t, "5", got)
+}
