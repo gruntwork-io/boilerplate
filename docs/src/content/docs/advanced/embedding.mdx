@@ -92,17 +92,21 @@ disabled in both, and config loading is set to ignore missing files.
 ### Functions
 
 The lite build, `boilerplate.wasm`, has only `boilerplateRenderTemplate`. The full build,
-`boilerplate-full.wasm`, is larger and has all of these:
+`boilerplate-full.wasm`, has all of these:
 
 | Function | Takes | Returns |
 |---|---|---|
 | `boilerplateRenderTemplate` | `templateStr`, `varsJSON` | The rendered string |
-| `boilerplateInputsMap` | `bundleJSON`, `varsJSON` | JSON: the output files each variable affects, in the format of [`boilerplate inputs map`](/cli/inputs-map/) |
+| `boilerplateInputsMap` | `bundleJSON`, `varsJSON` | JSON: the output files each variable affects in a template without dependencies. The format is that of [`boilerplate inputs map`](/cli/inputs-map/), except that `sources` holds paths in the bundle. |
 | `boilerplateRenderFile` | `bundleJSON`, `outputPath`, `varsJSON` | The text of one output file |
 | `boilerplateRenderFiles` | `bundleJSON`, `outputPathsJSON`, `varsJSON` | JSON: the text or the error for each path |
 | `boilerplatePrepareBundle` | `bundleJSON` | A handle, so later calls don't parse the bundle again |
 | `boilerplateRenderFilesWithHandle` | `handle`, `outputPathsJSON`, `varsJSON` | The same as `boilerplateRenderFiles` |
 | `boilerplateReleaseBundle` | `handle` | Nothing. It frees the bundle. |
+
+`boilerplateInputsMap` can't follow a dependency whose `template-url` is a relative path or a remote
+URL. It reports each one in `errors` as `unresolvable_dependency`, and its file lists are reliable
+only for a template without dependencies.
 
 Every argument is a string. `varsJSON` is a JSON object of variables, `outputPathsJSON` is a JSON
 array of paths, and `bundleJSON` is a template folder in the
@@ -117,13 +121,15 @@ From the repository root:
 make wasm
 ```
 
-That target compiles the WASM binary, compresses it with brotli, and copies Go's
+That target compiles both WASM builds, compresses them with brotli, and copies Go's
 `wasm_exec.js` runtime into `examples/wasm/`:
 
 | File | Description |
 |---|---|
-| `boilerplate.wasm` | Uncompressed WASM binary |
-| `boilerplate.wasm.br` | Brotli-compressed binary |
+| `boilerplate.wasm` | Lite build, uncompressed |
+| `boilerplate.wasm.br` | Lite build, compressed with brotli |
+| `boilerplate-full.wasm` | Full build, uncompressed |
+| `boilerplate-full.wasm.br` | Full build, compressed with brotli |
 | `wasm_exec.js` | Go WASM runtime support, copied from `GOROOT` |
 
 You will need a recent Go toolchain (see `.mise.toml`) and `brotli` available on `PATH`.
@@ -167,6 +173,8 @@ other functions that take `varsJSON` read the `boilerplate.yml` files in the bun
 declaration counts:
 
 - **`type: float`**: a whole number becomes a float.
+- **`type: int`**: a float with no fraction, such as `5.0`, becomes a whole number, unless it is
+  larger than 2^53. `boilerplateInputsMap` leaves it a float.
 - **`type: string`, or no `type`**: a number or boolean becomes a string in that template's files,
   as in the CLI. To keep it, declare `type: int`, `float` or `bool`. A dependency that only inherits
   the variable still gets the number or boolean.
