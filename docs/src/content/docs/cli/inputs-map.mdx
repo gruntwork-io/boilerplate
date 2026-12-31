@@ -29,7 +29,7 @@ boilerplate inputs map --template-url URL [--var NAME=VALUE ...] [--var-file PAT
 | `--template-url URL` | yes | Path or [go-getter](https://github.com/hashicorp/go-getter) URL of the root template. Same resolution rules as `boilerplate template`. |
 | `--var NAME=VALUE` | no | Set a variable for filename rendering and value-expression evaluation. May be repeated. |
 | `--var-file PATH` | no | Load variables from a YAML file. May be repeated. |
-| `--include-bundle` | no | Include a `bundle` field in the output containing every text file in the resolved dependency tree, suitable for feeding back into the WASM `boilerplateInputsMap` and `boilerplateRenderFile` functions. |
+| `--include-bundle` | no | Include a `bundle` field in the output containing every text file in the resolved dependency tree, suitable for feeding back into the WASM `boilerplateInputsMap` and `boilerplateRenderFile` functions. `boilerplateInputsMap` can't follow a dependency with a relative or remote `template-url`. It reports each one in `errors` as `unresolvable_dependency`, and its file lists are reliable only for a template without dependencies. See [the WASM functions](/advanced/embedding/#functions). |
 
 <Aside type="note">
   Vars supplied here are only used to render output filenames and value
@@ -110,7 +110,8 @@ field:
 ```
 
 The `bundle` object is the wire format accepted by the WASM
-`boilerplateInputsMap`, `boilerplateRenderFile`, and prepared-bundle handlers.
+`boilerplateInputsMap` (reliable only for a template without dependencies),
+`boilerplateRenderFile`, and prepared-bundle handlers.
 Every dep's files live at a deterministic, bundle-relative directory under the
 reserved `_deps/` prefix — not at their on-disk `template-url` — so a bundle
 can be replayed inside a virtual filesystem. Remote deps and unresolvable local

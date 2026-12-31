@@ -92,7 +92,7 @@ A refusal doesn't undo anything. Files already written inside the root stay ther
 
 The root is created if it doesn't exist. Spell it and every path under it the same way, because their absolute paths are compared as text. That includes `--output-folder`, `--manifest-file`, and a dependency's absolute `output-folder`. On macOS, `/tmp/x` and `/private/tmp/x` are the same folder but count as different.
 
-Relative paths in these flags start from the current directory. On macOS and Linux, if you entered it through a symlink, a path that starts with `..` is resolved from the real folder and any other from the symlink's path, so `--output-root ..` can refuse `--output-folder out`. Use absolute paths for both to avoid that.
+Relative paths in these flags start from the current directory. On macOS and Linux, if you entered it through a symlink, a path that starts with `..` is resolved from the real folder and any other from the symlink's path, so `--output-root ..` can refuse `--output-folder out`. To avoid that, use the real absolute path for both. `pwd -P` prints the current folder's.
 
 ## Manifest Flags
 
