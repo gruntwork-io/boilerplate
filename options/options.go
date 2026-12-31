@@ -7,6 +7,7 @@ import (
 
 const OptTemplateURL = "template-url"
 const OptOutputFolder = "output-folder"
+const OptOutputRoot = "output-root"
 const OptNonInteractive = "non-interactive"
 const OptVar = "var"
 const OptVarFile = "var-file"
@@ -22,6 +23,8 @@ const OptIncludeBundle = "include-bundle"
 
 // BoilerplateOptions represents the command-line options for the boilerplate app
 type BoilerplateOptions struct {
+	// OutputRoot is nil if writes aren't confined. Whoever opened it closes it.
+	OutputRoot              *OutputRoot
 	Vars                    map[string]any
 	ShellCommandAnswers     map[string]bool
 	OnMissingConfig         MissingConfigAction
@@ -91,6 +94,7 @@ func ParseMissingConfigAction(str string) (MissingConfigAction, error) {
 var (
 	ErrTemplateURLOptionCannotBeEmpty  = fmt.Errorf("The --%s option cannot be empty", OptTemplateURL)
 	ErrOutputFolderOptionCannotBeEmpty = fmt.Errorf("The --%s option cannot be empty", OptOutputFolder)
+	ErrOutputRootOptionCannotBeEmpty   = fmt.Errorf("The --%s option cannot be empty", OptOutputRoot)
 )
 
 type InvalidMissingKeyAction string
