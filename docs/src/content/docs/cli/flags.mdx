@@ -56,7 +56,7 @@ boilerplate [options]
 | `--disable-dependency-prompt` | `false` | Skip confirmation prompts for dependencies (keeps variable prompts) |
 | `--no-hooks` | `false` | Don't execute any hooks |
 | `--no-shell` | `false` | Don't execute shell helpers (returns `"replace-me"` instead) |
-| `--output-root PATH` | None | Refuse to write output outside this folder. Without it, writes aren't confined. See [`--output-root`](#--output-root) |
+| `--output-root PATH` | None | Refuse to write output outside this folder. Without it, only file names are checked. See [`--output-root`](#--output-root) |
 | `--parallelism` | Number of CPUs | Maximum number of concurrent parallel operations Boilerplate will perform. Use `--parallelism=1` to disable concurrency |
 
 ### `--output-root`
@@ -84,11 +84,15 @@ File names in a template have their own check, which is always on. See [Dynamic 
 `--output-root` only confines the output that Boilerplate itself writes. Hooks and the `shell` helper run arbitrary commands, and those can write anywhere. If you don't trust a template, pass `--no-hooks` and `--no-shell` too.
 
 Hard links aren't confined either. If a file in the output root is hard-linked to a file outside it, overwriting one changes both.
+
+Reads aren't limited at all, even with all three flags. The `include` and `snippet` helpers can copy any file that you can read into the output.
 </Aside>
 
-Files written inside the root before a refusal stay there. No manifest is written after a refusal.
+A refusal doesn't undo anything. Files already written inside the root stay there, and the other items of a `for_each` may still be written. Go by the exit code, not by the manifest: after a refusal none is written, and one from an earlier run stays as it was.
 
-The root is created if it doesn't exist. A relative path, for the root or for `--manifest-file`, is relative to the current directory. Spell the root and the output folder the same way, because their absolute paths are compared as text. On macOS, `/tmp/x` and `/private/tmp/x` are the same folder but count as different.
+The root is created if it doesn't exist. Spell it and every path under it the same way, because their absolute paths are compared as text. That includes `--output-folder`, `--manifest-file`, and a dependency's absolute `output-folder`. On macOS, `/tmp/x` and `/private/tmp/x` are the same folder but count as different.
+
+Relative paths in these flags start from the current directory. On macOS and Linux, if you entered it through a symlink, a path that starts with `..` is resolved from the real folder and any other from the symlink's path, so `--output-root ..` can refuse `--output-folder out`. Use absolute paths for both to avoid that.
 
 ## Manifest Flags
 
