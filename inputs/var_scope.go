@@ -53,6 +53,11 @@ const (
 	// the number or bool.
 	declaredString
 
+	// intAsString: this template declares the name as declaredString does, over
+	// a name that was declaredInt. It acts as declaredString for this template
+	// and as declaredInt for its dependencies.
+	intAsString
+
 	// stringByReference: a reference in a dependency's variables block filled
 	// the name from a string variable. Files, defaults and dependencies all
 	// see a string.
@@ -102,7 +107,8 @@ func (s varScope) declare(declared ...variables.Variable) varScope {
 	out := s.clone()
 
 	// Set the states before declareFloats, which skips a name that is
-	// declaredInt or stringByReference. A float declared here clears both.
+	// declaredInt, intAsString or stringByReference. A float declared here
+	// clears all three.
 	for _, v := range declared {
 		out.states[v.Name()] = out.states[v.Name()].declaredAs(v.Type())
 	}
@@ -121,6 +127,10 @@ func (n nameState) declaredAs(t variables.BoilerplateType) nameState {
 			return n
 		}
 
+		if n == declaredInt || n == intAsString {
+			return intAsString
+		}
+
 		return declaredString
 	case variables.Enum:
 		// This declaration changes nothing: the CLI doesn't turn a number
@@ -137,7 +147,7 @@ func (n nameState) declaredAs(t variables.BoilerplateType) nameState {
 // JavaScript writes 5.0 as 5 and that decodes to an int. The caller meant a
 // float, so .inputs and the dependencies get the float64 too, and so does the
 // value that the caller sends for one dependency as dep.name. A name that is
-// declaredInt or stringByReference keeps its int.
+// declaredInt, intAsString or stringByReference keeps its int.
 func (s varScope) declareFloats(declared ...variables.Variable) varScope {
 	out := s.clone()
 	callerInputs, _ := out.values[callerInputsKey].(map[string]any)
@@ -158,7 +168,7 @@ func (s varScope) data() map[string]any {
 	out := maps.Clone(s.values)
 
 	for name, state := range s.states {
-		if value, ok := out[name]; ok && (state == declaredString || state == stringByReference) {
+		if value, ok := out[name]; ok && (state == declaredString || state == intAsString || state == stringByReference) {
 			out[name] = scalarToString(value)
 		}
 	}
@@ -172,9 +182,15 @@ func (s varScope) data() map[string]any {
 func (s varScope) forDependency() varScope {
 	out := s.clone()
 
-	maps.DeleteFunc(out.states, func(_ string, state nameState) bool {
-		return state == declaredString
-	})
+	for name, state := range out.states {
+		if state == declaredString {
+			delete(out.states, name)
+		}
+
+		if state == intAsString {
+			out.states[name] = declaredInt
+		}
+	}
 
 	return out
 }
@@ -215,7 +231,7 @@ func (s varScope) wholeNumbersToFloats(values map[string]any, name string) {
 // with the type float leaves it. It returns any value but a whole number
 // unchanged.
 func (n nameState) wholeNumberToFloat(value any) any {
-	if n == declaredInt || n == stringByReference {
+	if n == declaredInt || n == intAsString || n == stringByReference {
 		return value
 	}
 

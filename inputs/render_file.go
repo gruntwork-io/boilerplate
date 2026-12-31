@@ -663,7 +663,7 @@ func scopeForDep(ctx context.Context, parentLoc templateLocation, dep *variables
 				value = refVal
 
 				state = working.states[v.Reference()]
-				if state == declaredString {
+				if state == declaredString || state == intAsString {
 					state = stringByReference
 				}
 
