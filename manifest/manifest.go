@@ -103,6 +103,12 @@ func ParseManifestFile(path string) (*Manifest, error) {
 // is auto-detected from the file extension: .json produces JSON, everything else
 // produces YAML.
 func WriteManifest(manifestPath string, m *Manifest) error {
+	return WriteManifestWith(manifestPath, m, os.WriteFile)
+}
+
+// WriteManifestWith is like [WriteManifest], but writes the file with write,
+// which takes the same arguments as [os.WriteFile].
+func WriteManifestWith(manifestPath string, m *Manifest, write func(name string, data []byte, perm os.FileMode) error) error {
 	var (
 		data []byte
 		err  error
@@ -118,7 +124,7 @@ func WriteManifest(manifestPath string, m *Manifest) error {
 		return err
 	}
 
-	return os.WriteFile(manifestPath, data, defaultFilePerm)
+	return write(manifestPath, data, defaultFilePerm)
 }
 
 // Validate validates raw manifest bytes against the JSON Schema that

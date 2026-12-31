@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"path/filepath"
+
 	"github.com/urfave/cli/v2"
 
 	"github.com/gruntwork-io/boilerplate/getterhelper"
+	"github.com/gruntwork-io/boilerplate/manifest"
 	"github.com/gruntwork-io/boilerplate/options"
 	"github.com/gruntwork-io/boilerplate/variables"
 )
 
 // ParseCLIContext parses the command line context provided by the user and returns the BoilerplateOptions struct.
+// With --output-root it opens that folder, and creates it if it doesn't exist. The caller closes opts.OutputRoot.
 func ParseCLIContext(cliContext *cli.Context) (*options.BoilerplateOptions, error) {
 	vars, err := variables.ParseVars(cliContext.StringSlice(options.OptVar), cliContext.StringSlice(options.OptVarFile))
 	if err != nil {
@@ -62,7 +66,29 @@ func ParseCLIContext(cliContext *cli.Context) (*options.BoilerplateOptions, erro
 		return nil, err
 	}
 
+	// IsSet, so that an empty value is an error and doesn't turn the check off.
+	if cliContext.IsSet(options.OptOutputRoot) {
+		outputs := []string{opts.OutputFolder}
+		if opts.Manifest {
+			outputs = append(outputs, manifestPath(opts))
+		}
+
+		opts.OutputRoot, err = options.OpenOutputRoot(cliContext.String(options.OptOutputRoot), opts.TemplateURL, outputs...)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	return opts, nil
+}
+
+// manifestPath returns the path that the manifest is written to, if opts.Manifest is set.
+func manifestPath(opts *options.BoilerplateOptions) string {
+	if opts.ManifestFile != "" {
+		return opts.ManifestFile
+	}
+
+	return filepath.Join(opts.OutputFolder, manifest.DefaultManifestFilename)
 }
 
 // validateOptions checks that the options have reasonable values and returns an error if they don't.
