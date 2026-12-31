@@ -6,11 +6,11 @@
 package render
 
 import (
-	"encoding/json"
 	"fmt"
 	"syscall/js"
 
 	"github.com/gruntwork-io/boilerplate/cmd/wasm/internal/bundlewasm"
+	"github.com/gruntwork-io/boilerplate/cmd/wasm/internal/jsonvars"
 	"github.com/gruntwork-io/boilerplate/options"
 	"github.com/gruntwork-io/boilerplate/pkg/logging"
 	"github.com/gruntwork-io/boilerplate/render"
@@ -38,8 +38,8 @@ func Handler() js.Func {
 		templateStr := args[0].String()
 		varsJSON := args[1].String()
 
-		var variables map[string]any
-		if err := json.Unmarshal([]byte(varsJSON), &variables); err != nil {
+		variables, err := jsonvars.Decode(varsJSON)
+		if err != nil {
 			return bundlewasm.StructuralError(fmt.Sprintf("failed to parse variables JSON: %v", err))
 		}
 
