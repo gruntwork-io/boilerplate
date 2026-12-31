@@ -33,6 +33,8 @@ dependencies:
 | `for_each` | No | A list of values — the dependency is rendered once per item |
 | `for_each_reference` | No | Name of a list variable — the dependency is rendered once per item in that list |
 
+An `output-folder` can lead outside the current output, through `..` or an absolute path. To refuse any that leave a folder you choose, use [`--output-root`](/cli/flags/#--output-root).
+
 ## Full Example
 
 Suppose you have a `fullstack-app` template that composes a Go backend and a React frontend from separate, reusable templates:

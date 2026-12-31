@@ -53,6 +53,11 @@ func ProcessTemplate(l logging.Logger, options, rootOpts *options.BoilerplateOpt
 // ProcessTemplateWithContext is like ProcessTemplate but accepts a context for cancellation and timeouts.
 // Returns a ProcessResult containing the list of generated file paths and source checksum.
 func ProcessTemplateWithContext(ctx context.Context, l logging.Logger, options, rootOpts *options.BoilerplateOptions, thisDep *variables.Dependency) (*ProcessResult, error) {
+	// This comes first, so that nothing is fetched, rendered or created for an output folder that is refused.
+	if err := checkOutputFolder(options, rootOpts); err != nil {
+		return nil, err
+	}
+
 	cleanup, cloneDir, err := resolveTemplate(l, options)
 	if cleanup != nil {
 		defer cleanup()
@@ -92,7 +97,7 @@ func ProcessTemplateWithContext(ctx context.Context, l logging.Logger, options, 
 		return nil, err
 	}
 
-	err = os.MkdirAll(options.OutputFolder, defaultDirPerm)
+	err = createOutputFolder(options, rootOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -682,6 +687,7 @@ func cloneOptionsForDependency(
 		TemplateURL:             templateURL,
 		TemplateFolder:          templateFolder,
 		OutputFolder:            outputFolder,
+		OutputRoot:              originalOpts.OutputRoot,
 		OnMissingKey:            originalOpts.OnMissingKey,
 		OnMissingConfig:         originalOpts.OnMissingConfig,
 		NonInteractive:          originalOpts.NonInteractive,
@@ -720,6 +726,7 @@ func cloneVariablesForDependency(
 		TemplateURL:             opts.TemplateURL,
 		TemplateFolder:          opts.TemplateFolder,
 		OutputFolder:            opts.OutputFolder,
+		OutputRoot:              opts.OutputRoot,
 		Vars:                    opts.Vars,
 		OnMissingConfig:         opts.OnMissingConfig,
 		NoHooks:                 opts.NoHooks,
@@ -926,6 +933,17 @@ func processFile(
 	}
 }
 
+// checkOutputFolder returns an OutsideOutputRootErr if the output folder in opts would be refused. The error names the
+// template in rootOpts, because a dependency's output folder is set by the template that depends on it.
+func checkOutputFolder(opts, rootOpts *options.BoilerplateOptions) error {
+	return options.CheckOutput(opts.OutputRoot, opts.OutputFolder, rootOpts.TemplateURL)
+}
+
+// createOutputFolder creates the output folder in opts. Its error names the same template as that of checkOutputFolder.
+func createOutputFolder(opts, rootOpts *options.BoilerplateOptions) error {
+	return options.MkdirAll(opts.OutputRoot, opts.OutputFolder, defaultDirPerm, rootOpts.TemplateURL)
+}
+
 // Create the given directory, which is in templateFolder, in the given outputFolder
 func createOutputDir(ctx context.Context, l logging.Logger, dir string, opts *options.BoilerplateOptions, variables map[string]any) error {
 	destination, err := outPath(ctx, l, dir, opts, variables)
@@ -935,7 +953,7 @@ func createOutputDir(ctx context.Context, l logging.Logger, dir string, opts *op
 
 	l.Debugf("Creating folder %s", destination)
 
-	return os.MkdirAll(destination, defaultDirPerm)
+	return options.MkdirAll(opts.OutputRoot, destination, defaultDirPerm, dir)
 }
 
 // Compute the path where the given file, which is in templateFolder, should be copied in outputFolder. If the file
@@ -990,7 +1008,12 @@ func copyFile(ctx context.Context, l logging.Logger, file string, opts *options.
 
 	l.Debugf("Copying %s to %s", file, destination)
 
-	if err := fileutil.CopyFile(file, destination); err != nil {
+	contents, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+
+	if err := writeOutputFile(opts.OutputRoot, file, destination, contents); err != nil {
 		return "", err
 	}
 
@@ -1000,6 +1023,16 @@ func copyFile(ctx context.Context, l logging.Logger, file string, opts *options.
 	}
 
 	return relPath, nil
+}
+
+// writeOutputFile writes contents, which come from templateFile, to destination with the permissions of templateFile.
+func writeOutputFile(outputRoot *options.OutputRoot, templateFile, destination string, contents []byte) error {
+	fileInfo, err := os.Stat(templateFile)
+	if err != nil {
+		return err
+	}
+
+	return options.WriteFile(outputRoot, destination, contents, fileInfo.Mode(), templateFile)
 }
 
 // processTemplate runs the template at templatePath, which is in templateFolder, through the Go template engine with the given
@@ -1035,7 +1068,7 @@ func processTemplate(
 		destination = strings.TrimSuffix(destination, ".jsonnet")
 	}
 
-	if err := fileutil.WriteFileWithSamePermissions(templatePath, destination, []byte(out)); err != nil {
+	if err := writeOutputFile(opts.OutputRoot, templatePath, destination, []byte(out)); err != nil {
 		return "", err
 	}
 

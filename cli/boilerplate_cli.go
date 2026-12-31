@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -69,6 +70,10 @@ func CreateBoilerplateCli() *cli.App {
 			Name:  options.OptOutputFolder,
 			Usage: "Create the output files and folders in `FOLDER`.",
 		},
+		&cli.StringFlag{
+			Name:  options.OptOutputRoot,
+			Usage: "Refuse to write files or folders outside `FOLDER`, including through symlinks. The folder is created if it doesn't exist. Hooks and shell helpers are not confined.",
+		},
 		&cli.BoolFlag{
 			Name:  options.OptNonInteractive,
 			Usage: fmt.Sprintf("Do not prompt for input variables. All variables must be set via --%s and --%s options instead.", options.OptVar, options.OptVarFile),
@@ -127,7 +132,7 @@ func CreateBoilerplateCli() *cli.App {
 }
 
 // When you run the CLI, this is the action function that gets called
-func runApp(cliContext *cli.Context) error {
+func runApp(cliContext *cli.Context) (err error) {
 	if !cliContext.Args().Present() && cliContext.NumFlags() == 0 {
 		return cli.ShowAppHelp(cliContext)
 	}
@@ -136,6 +141,12 @@ func runApp(cliContext *cli.Context) error {
 	if err != nil {
 		return err
 	}
+
+	defer func() {
+		if closeErr := options.CloseOutputRoot(opts.OutputRoot); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 
 	ctx := context.Background()
 
@@ -157,12 +168,11 @@ func runApp(cliContext *cli.Context) error {
 
 		m := manifest.NewManifest(opts.TemplateURL, opts.OutputFolder, result.SourceChecksum, files, result.Variables, result.Dependencies)
 
-		manifestPath := filepath.Join(opts.OutputFolder, manifest.DefaultManifestFilename)
-		if opts.ManifestFile != "" {
-			manifestPath = opts.ManifestFile
+		writeFile := func(name string, data []byte, perm os.FileMode) error {
+			return options.WriteFile(opts.OutputRoot, name, data, perm, opts.TemplateURL)
 		}
 
-		if err := manifest.WriteManifest(manifestPath, m); err != nil {
+		if err := manifest.WriteManifestWith(manifestPath(opts), m, writeFile); err != nil {
 			return err
 		}
 	}
