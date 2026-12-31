@@ -69,7 +69,7 @@ func analyze(ctx context.Context, root templateLocation, vars map[string]any, re
 
 	visiting := map[string]struct{}{}
 
-	rootInfo, err := analyzeTree(ctx, root, ".", ".", vars, resolver, result, visiting, &cleanups)
+	rootInfo, err := analyzeTree(ctx, root, ".", ".", varScope{values: vars}, resolver, result, visiting, &cleanups)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func analyzeTree(
 	loc templateLocation,
 	outputPath string,
 	declaredIn string,
-	vars map[string]any,
+	inherited varScope,
 	resolver dependencyResolver,
 	result *Result,
 	visiting map[string]struct{},
@@ -118,9 +118,14 @@ func analyzeTree(
 		info.declared[v.Name()] = v
 	}
 
+	// Every output path of this template is rendered with templateData. It
+	// holds no defaults: only the skip_files rules see those.
+	scope := inherited.declare(cfg.Variables...)
+	templateData := scope.data()
+
 	// Partials must be parsed before files so {{ template "name" }} invocations
 	// can be expanded transitively into the per-file ref sets.
-	partialRefs, partialErrs := analyzePartials(ctx, loc, cfg.Partials, vars)
+	partialRefs, partialErrs := analyzePartials(ctx, loc, cfg.Partials, templateData)
 	result.Errors = append(result.Errors, partialErrs...)
 
 	// Render every dependency's template-url once, so analyzeFiles' skip-dir
@@ -129,9 +134,9 @@ func analyzeTree(
 	// fail to match an actual subdirectory in dependencySkipDirs and the
 	// walker would treat the child's files as if they belonged to the
 	// parent.
-	renderedDepURLs := preRenderDepURLs(ctx, loc, cfg.Dependencies, vars, declaredIn, result)
+	renderedDepURLs := preRenderDepURLs(ctx, loc, cfg.Dependencies, templateData, declaredIn, result)
 
-	if walkErr := analyzeFiles(ctx, loc, info, partialRefs, vars, renderedDepURLs, result); walkErr != nil {
+	if walkErr := analyzeFiles(ctx, loc, info, partialRefs, scope, templateData, renderedDepURLs, result); walkErr != nil {
 		return nil, walkErr
 	}
 
@@ -151,7 +156,7 @@ func analyzeTree(
 			continue
 		}
 
-		renderedOutputFolder, renderErr := renderForAnalysis(ctx, loc.absDir, dep.OutputFolder, vars)
+		renderedOutputFolder, renderErr := renderForAnalysis(ctx, loc.absDir, dep.OutputFolder, templateData)
 		if renderErr != nil {
 			result.Errors = append(result.Errors, AnalysisError{
 				Kind:     KindFilenameRender,
@@ -189,7 +194,7 @@ func analyzeTree(
 		childOutputPath := joinOutputPath(outputPath, renderedOutputFolder)
 		childDeclaredIn := joinOutputPath(declaredIn, renderedOutputFolder)
 
-		childInfo, depErr := analyzeTree(ctx, childLoc, childOutputPath, childDeclaredIn, vars, resolver, result, visiting, cleanups)
+		childInfo, depErr := analyzeTree(ctx, childLoc, childOutputPath, childDeclaredIn, scope.forDependency(), resolver, result, visiting, cleanups)
 		delete(visiting, cycleKey)
 
 		if depErr != nil {
@@ -504,7 +509,7 @@ func globPartialFiles(loc templateLocation, pattern string) ([]partialFile, erro
 // of subdirectories that hold local dependencies and skip them during the
 // walk; each dep gets analyzed independently when its turn comes via
 // analyzeTree.
-func analyzeFiles(ctx context.Context, loc templateLocation, info *templateInfo, partialRefs map[string]*templateRefs, vars map[string]any, renderedDepURLs []string, result *Result) error {
+func analyzeFiles(ctx context.Context, loc templateLocation, info *templateInfo, partialRefs map[string]*templateRefs, scope varScope, templateData map[string]any, renderedDepURLs []string, result *Result) error {
 	walkRoot := loc.dir
 	if walkRoot == "" {
 		walkRoot = "."
@@ -519,9 +524,9 @@ func analyzeFiles(ctx context.Context, loc templateLocation, info *templateInfo,
 	// drops defaults that fail to render rather than aborting analysis; a
 	// rule whose `if` references such a default falls back to inactive,
 	// which is the correct conservative default for the analyzer.
-	scope, _ := applyConfigDefaults(ctx, loc, info.cfg, vars, true)
+	skipScope, _ := scope.applyDefaults(ctx, loc, info.cfg, true)
 
-	skipFilter, skipErrs := processSkipFiles(ctx, loc, info.cfg.SkipFiles, scope)
+	skipFilter, skipErrs := processSkipFiles(ctx, loc, info.cfg.SkipFiles, skipScope.data())
 	result.Errors = append(result.Errors, skipErrs...)
 
 	// Record vars referenced in any skip_files expression so a change to
@@ -575,7 +580,7 @@ func analyzeFiles(ctx context.Context, loc templateLocation, info *templateInfo,
 			// CONTENTS are not affected by any input variable, but its PATH
 			// may still depend on one (e.g., logo at `{{ .Brand }}/logo.png`),
 			// in which case a change to that var relocates the file.
-			outPath, filenameOK := computeOutputPath(ctx, loc, info, p, vars, result)
+			outPath, filenameOK := computeOutputPath(ctx, loc, info, p, templateData, result)
 			if outPath != "" {
 				if _, exists := info.fileRefs[outPath]; !exists {
 					info.fileRefs[outPath] = map[string]struct{}{}
@@ -622,7 +627,7 @@ func analyzeFiles(ctx context.Context, loc templateLocation, info *templateInfo,
 			refs.vars[v] = struct{}{}
 		}
 
-		outPath, filenameOK := computeOutputPath(ctx, loc, info, p, vars, result)
+		outPath, filenameOK := computeOutputPath(ctx, loc, info, p, templateData, result)
 		if outPath == "" {
 			return nil
 		}
