@@ -1,7 +1,7 @@
 //go:build !(js && wasm)
 
 // Package parity_test checks that the full WASM build and the CLI render the
-// same text from the same template and values.
+// same text and file names from the same template and values.
 package parity_test
 
 import (
@@ -53,6 +53,7 @@ const (
 	renderFile            = "boilerplateRenderFile"
 	renderFiles           = "boilerplateRenderFiles"
 	renderFilesWithHandle = "boilerplateRenderFilesWithHandle"
+	inputsMap             = "boilerplateInputsMap"
 )
 
 // row is one template rendered with one value of the variable V.
@@ -82,6 +83,10 @@ type row struct {
 	// inherits V. The declaration is the root's.
 	inDependency bool
 
+	// inFileName makes the template the name of a file. Each side then gives
+	// the path it has for that file, not the file's text.
+	inFileName bool
+
 	// fails marks a template that must fail on both sides.
 	fails bool
 }
@@ -90,6 +95,10 @@ func (r *row) name() string {
 	where := ""
 	if r.inDependency {
 		where = fmt.Sprintf(" in the root, template in a dependency %+v", r.dependency)
+	}
+
+	if r.inFileName {
+		where = ", template in a file name"
 	}
 
 	return fmt.Sprintf("%s, V=%s, %s%s", r.template, r.value, r.declaration, where)
@@ -271,7 +280,19 @@ func parityRows() []row {
 		rows = append(rows, groups[i].rows()...)
 	}
 
-	return rows
+	const million = `{"V": 1000000}`
+
+	// V is declared, because boilerplateInputsMap lists only the files that a declared variable affects.
+	return append(rows, row{
+		template:    `{{ .V }}.txt`,
+		value:       "1000000",
+		json:        million,
+		yaml:        million,
+		declaration: typeInt,
+		want:        "1000000.txt",
+		functions:   []string{inputsMap},
+		inFileName:  true,
+	})
 }
 
 // containerGroups holds the rows for numbers in a list, a map and a map in a
@@ -451,7 +472,8 @@ func failureInTemplate(r result) string {
 }
 
 // bundle returns the row's template folders and the output path of its
-// template. The CLI gets the same files on disk.
+// template, which is empty if the template is a file name. The CLI gets the
+// same files on disk.
 func (r *row) bundle() (bundlewasm.TemplateBundle, string) {
 	const declaresNothing = "variables: []\n"
 
@@ -469,6 +491,12 @@ func (r *row) bundle() (bundlewasm.TemplateBundle, string) {
 		RootPath:     "root",
 		Files:        map[string]string{"root/boilerplate.yml": rootConfig},
 		Dependencies: map[string][]inputs.ResolvedDep{".": {}},
+	}
+
+	if r.inFileName {
+		bundle.Files["root/"+r.template] = "text"
+
+		return bundle, ""
 	}
 
 	if !r.inDependency {
@@ -518,6 +546,14 @@ func renderWithCLI(t *testing.T, dir string, r *row) result {
 	})
 	if err != nil {
 		return result{Error: err.Error()}
+	}
+
+	if r.inFileName {
+		files, err := os.ReadDir(outputFolder)
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+
+		return result{Output: files[0].Name()}
 	}
 
 	output, err := os.ReadFile(filepath.Join(outputFolder, outputPath))

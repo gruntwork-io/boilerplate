@@ -17,8 +17,8 @@ globalThis.path = require("path");
 globalThis.crypto ??= require("crypto");
 require(wasmExecPath);
 
-// vars is JSON text. It goes to the WASM as it came, because JSON.stringify
-// would write 5.0 as 5.
+// vars is JSON text. It goes to the render functions as it came, because
+// JSON.stringify would write 5.0 as 5.
 const renderers = {
 	boilerplateRenderTemplate: ({ template, vars }) => boilerplateRenderTemplate(template, vars),
 	boilerplateRenderFile: ({ bundle, path, vars }) => boilerplateRenderFile(bundle, path, vars),
@@ -34,6 +34,11 @@ const renderers = {
 		boilerplateReleaseBundle(handle);
 
 		return onlyResult(payload);
+	},
+	boilerplateInputsMap: ({ bundle, vars }) => {
+		const payload = boilerplateInputsMap(bundle, JSON.stringify(JSON.parse(vars)));
+
+		return typeof payload === "string" ? Object.keys(JSON.parse(payload).files).join("\n") : payload;
 	},
 };
 
