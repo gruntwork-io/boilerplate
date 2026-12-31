@@ -81,7 +81,7 @@ func RenderFileFromFS(ctx context.Context, rootFS fs.FS, rootPath, outputPath st
 
 	visiting := map[string]struct{}{}
 
-	rendered, found, err := renderFileWalk(ctx, rootLoc, ".", ".", outputPath, userVars, depsIndex, visiting)
+	rendered, found, err := renderFileWalk(ctx, rootLoc, ".", ".", outputPath, varScope{values: userVars}, depsIndex, visiting)
 	if err != nil {
 		return "", err
 	}
@@ -102,7 +102,7 @@ func renderFileWalk(
 	currentOutputPath string,
 	currentBundlePath string,
 	outputPath string,
-	vars map[string]any,
+	inherited varScope,
 	depsIndex map[string][]ResolvedDep,
 	visiting map[string]struct{},
 ) (string, bool, error) {
@@ -111,19 +111,21 @@ func renderFileWalk(
 		return "", false, err
 	}
 
-	scope, err := applyConfigDefaults(ctx, loc, cfg, vars, false)
+	scope, err := inherited.applyConfig(ctx, loc, cfg, false)
 	if err != nil {
 		return "", false, err
 	}
 
-	partials, err := renderPartialGlobs(ctx, loc, cfg.Partials, scope)
+	templateData := scope.data()
+
+	partials, err := renderPartialGlobs(ctx, loc, cfg.Partials, templateData)
 	if err != nil {
 		return "", false, err
 	}
 
 	// Surface every skip-rule failure rather than the first: an unrenderable
 	// rule could change which file we treat as owning outputPath.
-	skipFilter, skipErrs := processSkipFiles(ctx, loc, cfg.SkipFiles, scope)
+	skipFilter, skipErrs := processSkipFiles(ctx, loc, cfg.SkipFiles, templateData)
 	if len(skipErrs) > 0 {
 		msgs := make([]string, len(skipErrs))
 		for i, e := range skipErrs {
@@ -135,7 +137,7 @@ func renderFileWalk(
 
 	skipDirs := bundleDepSkipDirs(depsIndex[currentBundlePath])
 
-	rendered, ownedHere, err := findAndRenderInThisTemplate(ctx, loc, scope, partials, skipFilter, skipDirs, currentOutputPath, outputPath)
+	rendered, ownedHere, err := findAndRenderInThisTemplate(ctx, loc, templateData, partials, skipFilter, skipDirs, currentOutputPath, outputPath)
 	if err != nil {
 		return "", false, err
 	}
@@ -153,7 +155,7 @@ func renderFileWalk(
 		dep := &cfg.Dependencies[i]
 
 		// Honor skip: a skipped dep contributes nothing to the output tree.
-		shouldSkip, skipErr := shouldSkipDependency(ctx, loc, dep, scope)
+		shouldSkip, skipErr := shouldSkipDependency(ctx, loc, dep, templateData)
 		if skipErr != nil {
 			return "", false, skipErr
 		}
@@ -200,7 +202,7 @@ func descendIntoDep(
 	parentLoc templateLocation,
 	dep *variables.Dependency,
 	resolved *ResolvedDep,
-	parentScope map[string]any,
+	parentScope varScope,
 	currentOutputPath string,
 	outputPath string,
 	depsIndex map[string][]ResolvedDep,
@@ -226,14 +228,13 @@ func descendIntoDep(
 	// Non-for_each entries have Each=="" and skip this step entirely.
 	scopeForChild := parentScope
 	if resolved.Each != "" {
-		scopeForChild = make(map[string]any, len(parentScope)+1)
-		maps.Copy(scopeForChild, parentScope)
-		scopeForChild[eachVarName] = resolved.Each
+		scopeForChild = parentScope.clone()
+		scopeForChild.values[eachVarName] = resolved.Each
 	}
 
 	childLoc := templateLocation{fsys: parentLoc.fsys, dir: resolved.BundlePath}
 
-	outputFolder, folderErr := renderDepOutputFolder(ctx, parentLoc, dep, resolved, scopeForChild)
+	outputFolder, folderErr := renderDepOutputFolder(ctx, parentLoc, dep, resolved, scopeForChild.data())
 	if folderErr != nil {
 		return "", false, fmt.Errorf("%w: output-folder of dependency %q: %w", ErrDynamicFilename, dep.Name, folderErr)
 	}
@@ -491,6 +492,10 @@ func filenameLikelyMatches(unrenderedRel, currentOutputPath, outputPath string) 
 // silently dropped, and caller-supplied entries that fail to convert are
 // kept as they are (used during bundle collection where the producer may
 // not have enough context to evaluate every default).
+//
+// parentVars hold a string where a reference took the value from a string
+// variable, and the caller's own number or bool where cfg declares a string.
+// varScope.applyDefaults says why.
 func applyConfigDefaults(ctx context.Context, loc templateLocation, cfg *config.BoilerplateConfig, parentVars map[string]any, lenient bool) (map[string]any, error) {
 	out := make(map[string]any, len(parentVars)+len(cfg.Variables))
 
@@ -545,9 +550,10 @@ func applyConfigDefaults(ctx context.Context, loc templateLocation, cfg *config.
 // or from a parent template) the type v declares. Strings are parsed the way
 // variables.ConvertType parses them at runtime, including Go's printed form
 // of a list or map. An integral float64 becomes an int for an int variable,
-// because JSON-decoded vars carry every number as float64 and Go prints a
-// large one in exponent form ("1e+06"), which a dependency's int variable
-// could not parse back. Other values pass through unchanged.
+// because vars JSON can write a whole number as 5.0 or 1e6 and Go prints a
+// large float in exponent form ("1e+06"), which a dependency's int variable
+// could not parse back. Other values pass through unchanged. varScope handles
+// numbers for string and float variables.
 func convertSetValue(value any, v variables.Variable) (any, error) {
 	switch v.Type() {
 	case variables.List, variables.Map, variables.Int, variables.Float, variables.Bool:
@@ -615,36 +621,55 @@ func renderDefaultValue(ctx context.Context, loc templateLocation, def any, scop
 // scope, applying the dependency's variables block (defaults + references)
 // the way cloneVariablesForDependency does at runtime. The child's OWN
 // boilerplate.yml defaults are applied separately by renderFileWalk via
-// applyConfigDefaults when it descends into the child.
-func scopeForDep(ctx context.Context, parentLoc templateLocation, dep *variables.Dependency, parentVars map[string]any) (map[string]any, error) {
-	out := map[string]any{}
+// varScope.applyConfig when it descends into the child.
+func scopeForDep(ctx context.Context, parentLoc templateLocation, dep *variables.Dependency, parentScope varScope) (varScope, error) {
+	// Declare first, so the values that skip the loop below, and an entry that
+	// uses a float declared after it, get the float too.
+	parentScope = parentScope.declareFloats(dep.Variables...)
+
+	out := newVarScope()
 
 	if !dep.DontInheritVariables {
 		// Inherit everything from parent except dependency-namespaced
 		// entries (those are CLI-only and only apply to their target dep,
 		// which we handle below for the matching name).
-		for k, v := range parentVars {
-			depName, _ := variables.SplitIntoDependencyNameAndVariableName(k)
-			if depName == "" {
-				out[k] = v
-			}
-		}
+		out = parentScope.forDependency()
+		maps.DeleteFunc(out.values, func(name string, _ any) bool {
+			depName, _ := variables.SplitIntoDependencyNameAndVariableName(name)
+			return depName != ""
+		})
 	}
 
 	// Apply the dep's variables block. Each entry can be a reference (use
 	// parent's value for the referenced name) or a default (rendered
 	// against the in-progress scope so later defaults can reference earlier
 	// resolved values).
-	working := make(map[string]any, len(parentVars))
-	maps.Copy(working, parentVars)
+	working := parentScope.clone()
 
 	for _, v := range dep.Variables {
-		var value any
+		var (
+			value any
+			state nameState
+		)
 
 		switch {
+		case v.Reference() == v.Name() && !dep.DontInheritVariables:
+			// The dependency inherits this name anyway. The CLI puts the
+			// caller's value back over the entry, so a number given for a
+			// string variable stays a number.
+			continue
 		case v.Reference() != "":
-			if refVal, ok := working[v.Reference()]; ok {
+			if refVal, ok := working.values[v.Reference()]; ok {
 				value = refVal
+
+				state = working.states[v.Reference()]
+				if state == declaredString || state == intAsString {
+					state = stringByReference
+				}
+
+				if v.Type() == variables.Float {
+					value = state.wholeNumberToFloat(value)
+				}
 			} else {
 				// Referenced var has no value in parent scope. Skip rather
 				// than error — the child's own boilerplate.yml will apply
@@ -652,23 +677,24 @@ func scopeForDep(ctx context.Context, parentLoc templateLocation, dep *variables
 				continue
 			}
 		case v.Default() != nil:
-			resolved, err := renderDefaultValue(ctx, parentLoc, v.Default(), working)
+			resolved, err := renderDefaultValue(ctx, parentLoc, v.Default(), working.data())
 			if err != nil {
-				return nil, fmt.Errorf("rendering default for dep variable %q: %w", v.Name(), err)
+				return varScope{}, fmt.Errorf("rendering default for dep variable %q: %w", v.Name(), err)
 			}
 
 			typed, typeErr := variables.ConvertType(resolved, v)
 			if typeErr != nil {
-				return nil, fmt.Errorf("converting default for dep variable %q: %w", v.Name(), typeErr)
+				return varScope{}, fmt.Errorf("converting default for dep variable %q: %w", v.Name(), typeErr)
 			}
 
 			value = typed
+			state = asGiven.declaredAs(v.Type())
 		default:
 			continue
 		}
 
-		out[v.Name()] = value
-		working[v.Name()] = value
+		out.set(v.Name(), value, state)
+		working.set(v.Name(), value, state)
 	}
 
 	if dep.DontInheritVariables {
@@ -677,10 +703,10 @@ func scopeForDep(ctx context.Context, parentLoc templateLocation, dep *variables
 
 	// Layer dependency-namespaced parent vars (FOO.Bar) onto the child as
 	// unqualified names when FOO matches this dep — same as the runtime.
-	for key, value := range parentVars {
+	for key, value := range parentScope.values {
 		depName, originalName := variables.SplitIntoDependencyNameAndVariableName(key)
 		if depName == dep.Name {
-			out[originalName] = value
+			out.set(originalName, value, asGiven)
 		}
 	}
 

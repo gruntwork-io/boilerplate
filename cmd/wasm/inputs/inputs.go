@@ -12,6 +12,7 @@ import (
 	"syscall/js"
 
 	"github.com/gruntwork-io/boilerplate/cmd/wasm/internal/bundlewasm"
+	"github.com/gruntwork-io/boilerplate/cmd/wasm/internal/jsonvars"
 	"github.com/gruntwork-io/boilerplate/inputs"
 )
 
@@ -44,8 +45,8 @@ func Handler() js.Func {
 			return bundlewasm.StructuralError(err.Error())
 		}
 
-		var variables map[string]any
-		if err := json.Unmarshal([]byte(args[1].String()), &variables); err != nil {
+		variables, err := jsonvars.Decode(args[1].String())
+		if err != nil {
 			return bundlewasm.StructuralError(fmt.Sprintf("failed to parse variables JSON: %v", err))
 		}
 

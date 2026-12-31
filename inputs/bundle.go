@@ -110,7 +110,7 @@ func BundleFromOptions(ctx context.Context, l logging.Logger, opts *options.Boil
 	resolver := &osResolver{logger: l}
 	visiting := map[string]struct{}{}
 
-	if walkErr := collectBundle(ctx, rootLoc, ".", opts.Vars, resolver, bundle, &notes, visiting, &cleanups); walkErr != nil {
+	if walkErr := collectBundle(ctx, rootLoc, ".", varScope{values: opts.Vars}, resolver, bundle, &notes, visiting, &cleanups); walkErr != nil {
 		return nil, notes, walkErr
 	}
 
@@ -138,7 +138,7 @@ type BundleNote struct {
 //   - No knowledge of variable refs.
 //   - Different path keys (bundle paths, not output paths).
 //
-// vars is best-effort: it's passed to renderForAnalysis when computing
+// inherited is best-effort: it's passed to renderForAnalysis when computing
 // template-urls so templated deps like `./modules/{{ .Flavor }}` resolve
 // when the user has supplied the right vars. Failures fall through to
 // using the raw template-url, matching the analyzer's behavior.
@@ -146,7 +146,7 @@ func collectBundle(
 	ctx context.Context,
 	loc templateLocation,
 	bundleDir string,
-	vars map[string]any,
+	inherited varScope,
 	resolver dependencyResolver,
 	bundle *Bundle,
 	notes *[]BundleNote,
@@ -179,7 +179,8 @@ func collectBundle(
 	//
 	// Lenient: defaults that depend on runtime-only context are skipped
 	// so the bundle still builds. Strict evaluation happens at render time.
-	scope, _ := applyConfigDefaults(ctx, loc, cfg, vars, true)
+	scope, _ := inherited.applyConfig(ctx, loc, cfg, true)
+	templateData := scope.data()
 
 	// Pre-render dep URLs so we can call resolver.Resolve below and so
 	// dependencySkipDirs sees the same string the analyzer does. The
@@ -193,7 +194,7 @@ func collectBundle(
 			continue
 		}
 
-		rendered, err := renderForAnalysis(ctx, loc.absDir, dep.TemplateURL, scope)
+		rendered, err := renderForAnalysis(ctx, loc.absDir, dep.TemplateURL, templateData)
 		if err != nil {
 			rendered = dep.TemplateURL
 		}
@@ -307,7 +308,7 @@ func collectBundle(
 		// A dep with no iteration produces a single ResolvedDep entry with
 		// Each=""; N iterations produce N entries sharing Name + BundlePath
 		// but each carrying its own OutputFolder + Each.
-		forEachItems, feErr := resolveForEach(ctx, loc, dep, scope)
+		forEachItems, feErr := resolveForEach(ctx, loc, dep, templateData)
 		if feErr != nil {
 			// A broken for_each expression is a soft failure: record it
 			// and emit a single un-iterated entry so warm dispatch can
@@ -331,10 +332,10 @@ func collectBundle(
 		}
 
 		for _, item := range iterations {
-			renderVars := scope
+			renderVars := templateData
 			if isForEach {
-				renderVars = make(map[string]any, len(scope)+1)
-				maps.Copy(renderVars, scope)
+				renderVars = make(map[string]any, len(templateData)+1)
+				maps.Copy(renderVars, templateData)
 				renderVars[eachVarName] = item
 			}
 
@@ -366,12 +367,12 @@ func collectBundle(
 		// Recurse into the dep's bundle directory once: the file tree
 		// is identical across for_each iterations (only the rendered
 		// output-folder varies, and that's already captured above).
-		// Threading `scope` (not `vars`) here lets deeper deps' own
+		// Threading `scope` (not `inherited`) here lets deeper deps' own
 		// for_each_reference / template-url / output-folder expressions
-		// resolve against this template's declared defaults — same as
-		// the runtime, where a child sees its parent's resolved
-		// variable values.
-		if recurErr := collectBundle(ctx, childLoc, childBundleDir, scope, resolver, bundle, notes, visiting, cleanups); recurErr != nil {
+		// resolve against this template's declared defaults, same as the
+		// runtime. forDependency leaves out its string declarations: the
+		// runtime hands a child the caller's numbers and bools unconverted.
+		if recurErr := collectBundle(ctx, childLoc, childBundleDir, scope.forDependency(), resolver, bundle, notes, visiting, cleanups); recurErr != nil {
 			delete(visiting, cycleKey)
 
 			return recurErr

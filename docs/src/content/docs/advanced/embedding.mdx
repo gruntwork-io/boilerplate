@@ -85,10 +85,33 @@ boilerplate's exact text format on a writer of your choosing.
 
 ## As a WebAssembly module
 
-The repository ships a WebAssembly build of the rendering engine under `cmd/wasm`. It exposes a
-single global function, `boilerplateRenderTemplate(templateStr, varsJSON)`, suitable for both
-browsers and Node.js. Shell helpers and interactive prompts are disabled in the WASM build, and
-config loading is set to ignore missing files.
+The repository ships two WebAssembly builds of the rendering engine under `cmd/wasm`. Both set
+global functions and run in browsers and Node.js. Shell helpers and interactive prompts are
+disabled in both, and config loading is set to ignore missing files.
+
+### Functions
+
+The lite build, `boilerplate.wasm`, has only `boilerplateRenderTemplate`. The full build,
+`boilerplate-full.wasm`, has all of these:
+
+| Function | Takes | Returns |
+|---|---|---|
+| `boilerplateRenderTemplate` | `templateStr`, `varsJSON` | The rendered string |
+| `boilerplateInputsMap` | `bundleJSON`, `varsJSON` | JSON: the output files each variable affects in a template without dependencies. The format is that of [`boilerplate inputs map`](/cli/inputs-map/), except that `sources` holds paths in the bundle. |
+| `boilerplateRenderFile` | `bundleJSON`, `outputPath`, `varsJSON` | The text of one output file |
+| `boilerplateRenderFiles` | `bundleJSON`, `outputPathsJSON`, `varsJSON` | JSON: the text or the error for each path |
+| `boilerplatePrepareBundle` | `bundleJSON` | A handle, so later calls don't parse the bundle again |
+| `boilerplateRenderFilesWithHandle` | `handle`, `outputPathsJSON`, `varsJSON` | The same as `boilerplateRenderFiles` |
+| `boilerplateReleaseBundle` | `handle` | Nothing. It frees the bundle. |
+
+`boilerplateInputsMap` can't follow a dependency whose `template-url` is a relative path or a remote
+URL. It reports each one in `errors` as `unresolvable_dependency`, and its file lists are reliable
+only for a template without dependencies.
+
+Every argument is a string. `varsJSON` is a JSON object of variables, `outputPathsJSON` is a JSON
+array of paths, and `bundleJSON` is a template folder in the
+[bundle format](/cli/inputs-map/#--include-bundle). A call that fails returns a JavaScript `Error`
+and doesn't throw it.
 
 ### Building
 
@@ -98,13 +121,15 @@ From the repository root:
 make wasm
 ```
 
-That target compiles the WASM binary, compresses it with brotli, and copies Go's
+That target compiles both WASM builds, compresses them with brotli, and copies Go's
 `wasm_exec.js` runtime into `examples/wasm/`:
 
 | File | Description |
 |---|---|
-| `boilerplate.wasm` | Uncompressed WASM binary |
-| `boilerplate.wasm.br` | Brotli-compressed binary |
+| `boilerplate.wasm` | Lite build, uncompressed |
+| `boilerplate.wasm.br` | Lite build, compressed with brotli |
+| `boilerplate-full.wasm` | Full build, uncompressed |
+| `boilerplate-full.wasm.br` | Full build, compressed with brotli |
 | `wasm_exec.js` | Go WASM runtime support, copied from `GOROOT` |
 
 You will need a recent Go toolchain (see `.mise.toml`) and `brotli` available on `PATH`.
@@ -114,8 +139,8 @@ You will need a recent Go toolchain (see `.mise.toml`) and `brotli` available on
 <WasmDemo />
 
 The demo above is the WASM binary attached to the latest GitHub Release, served from the docs
-site. To run it in your own page, load `wasm_exec.js`, instantiate the WASM module, and call the
-global function. A complete runnable example lives in `examples/wasm/browser/`.
+site. To run it in your own page, load `wasm_exec.js`, instantiate the WASM module, and call
+`boilerplateRenderTemplate`. A complete runnable example lives in `examples/wasm/browser/`.
 
 ```html
 <script src="wasm_exec.js"></script>
@@ -137,12 +162,52 @@ parsing the variables JSON fails or the template fails to render.
 Node can load the same artifact through `wasm_exec.js`. See `examples/wasm/node/` for a working
 script. The function signature is identical to the browser case.
 
+### Numbers in `varsJSON`
+
+Boilerplate types a number in `varsJSON` as the CLI types one in a YAML var file. A number with no
+fraction or exponent is a whole number. A number with a fraction or an exponent, such as `5.0` or
+`1e6`, is a float, and so is one too large for 64 bits.
+
+`boilerplateRenderTemplate` reads no `boilerplate.yml`, so its template always sees those types. The
+other functions that take `varsJSON` read the `boilerplate.yml` files in the bundle, and there the
+declaration counts:
+
+- **`type: float`**: a whole number becomes a float.
+- **`type: int`**: a float with no fraction, such as `5.0`, becomes a whole number, unless it is
+  larger than 2^53. `boilerplateInputsMap` leaves it a float.
+- **`type: string`, or no `type`**: a number or boolean becomes a string in that template's files,
+  as in the CLI. To keep it, declare `type: int`, `float` or `bool`. A dependency that only inherits
+  the variable still gets the number or boolean.
+
+JavaScript writes the float 5.0 as `5`, so `JSON.stringify` turns it into a whole number. In
+`boilerplateRenderTemplate`, `{{ printf "%.2f" .Ratio }}` then prints `%!f(int=05)`. To keep the
+float, write `5.0` into the JSON text yourself:
+
+```js
+boilerplateRenderTemplate('{{ printf "%.2f" .Ratio }}', '{"Ratio": 5.0}'); // "5.00"
+```
+
+Or, in the functions that read `boilerplate.yml`, declare the variable `type: float`:
+
+```js
+const bundle = {
+  rootPath: ".",
+  files: {
+    "boilerplate.yml": "variables:\n  - name: Ratio\n    type: float\n",
+    "ratio.txt": '{{ printf "%.2f" .Ratio }}',
+  },
+  dependencies: {}, // required for rendering, even when empty
+};
+
+boilerplateRenderFile(JSON.stringify(bundle), "ratio.txt", JSON.stringify({ Ratio: 5.0 })); // "5.00"
+```
+
 ### What the WASM build does not include
 
 - Shell helpers (`shell` template function): always returns the disabled placeholder.
 - Interactive prompts: variables must be supplied through the `varsJSON` argument.
-- Remote template downloads via `go-getter`: only inline template strings are supported.
-- File-system writes: the function returns the rendered string; persisting it is the host's
+- Remote template downloads via `go-getter`: templates come only from the arguments you pass.
+- File-system writes: the functions return the rendered text; persisting it is the host's
   responsibility.
 
 If you need any of these, drive boilerplate from a Go process instead and use the library API

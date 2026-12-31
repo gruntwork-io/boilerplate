@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing/fstest"
 
+	"github.com/gruntwork-io/boilerplate/cmd/wasm/internal/jsonvars"
 	"github.com/gruntwork-io/boilerplate/inputs"
 )
 
@@ -145,8 +146,8 @@ func DecodeBundle(bundleJSON string) (Decoded, error) {
 // ParseAndLiftVars unmarshals a JSON object into a map and lifts top-level
 // "inputs" entries onto the root scope.
 func ParseAndLiftVars(varsJSON string) (map[string]any, error) {
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(varsJSON), &raw); err != nil {
+	raw, err := jsonvars.Decode(varsJSON)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse variables JSON: %w", err)
 	}
 
