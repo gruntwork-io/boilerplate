@@ -56,6 +56,7 @@ func TestOutputRootRefusesOutputOutside(t *testing.T) {
 	}{
 		{name: "output folder through ..", outputFolder: "root/../outside", refused: "outside"},
 		{name: "absolute output folder", outputFolder: "outside", refused: "outside"},
+		{name: "parent of the root", outputFolder: "root/..", refused: "."},
 		{name: "manifest file", outputFolder: "root/output", manifestFile: "outside.json", refused: "outside.json"},
 	}
 
@@ -113,6 +114,32 @@ func TestOutputRootCannotBeEmpty(t *testing.T) {
 	assert.Equal(t, before, readTree(t, dir))
 }
 
+func TestOutputRootRefusesDependencyBeforeReadingItsTemplate(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	templateDir := filepath.Join(dir, "template")
+	rootDir := filepath.Join(dir, "root")
+
+	// There is no repository at file:///missing, so a run that fetches or reads the template before it checks the output
+	// folder gives another error.
+	writeFiles(t, templateDir, map[string]string{"boilerplate.yml": `
+dependencies:
+  - name: outside
+    template-url: git::file:///missing
+    output-folder: ../outside
+`})
+
+	err := runCLI("--template-url", templateDir, "--output-root", rootDir, "--output-folder", rootDir)
+
+	var outsideErr options.OutsideOutputRootErr
+	require.ErrorAs(t, err, &outsideErr)
+	assert.Equal(t, filepath.Join(dir, "outside"), outsideErr.Path)
+	assert.Equal(t, rootDir, outsideErr.Root)
+	assert.Equal(t, templateDir, outsideErr.Template)
+	assert.NoDirExists(t, filepath.Join(dir, "outside"))
+}
+
 func TestOutputRootRefusalHalfwayWritesNoManifest(t *testing.T) {
 	t.Parallel()
 
@@ -143,6 +170,73 @@ dependencies:
 	assert.NoFileExists(t, filepath.Join(rootDir, manifest.DefaultManifestFilename))
 }
 
+func TestOutputRootRefusesManifestLinkBeforeRun(t *testing.T) {
+	t.Parallel()
+
+	markerConfig := markerConfigUnix
+	if runtime.GOOS == "windows" {
+		markerConfig = markerConfigWindows
+	}
+
+	dir := t.TempDir()
+	templateDir := filepath.Join(dir, "template")
+	rootDir := filepath.Join(dir, "root")
+	manifestLink := filepath.Join(rootDir, manifest.DefaultManifestFilename)
+
+	writeFiles(t, templateDir, map[string]string{"boilerplate.yml": markerConfig, "file.txt": "inside"})
+	require.NoError(t, os.Mkdir(rootDir, 0o755))
+
+	err := os.Symlink(filepath.Join("..", "outside.yaml"), manifestLink)
+	if err != nil && runtime.GOOS == "windows" {
+		t.Skipf("skipping because Windows didn't create a symlink: %v", err)
+	}
+
+	require.NoError(t, err)
+
+	err = runCLI("--template-url", templateDir, "--output-root", rootDir, "--output-folder", rootDir, "--manifest")
+
+	var outsideErr options.OutsideOutputRootErr
+	require.ErrorAs(t, err, &outsideErr)
+	assert.Equal(t, manifestLink, outsideErr.Path)
+	assert.Equal(t, rootDir, outsideErr.Root)
+	assert.Equal(t, templateDir, outsideErr.Template)
+	assert.NoFileExists(t, filepath.Join(dir, "outside.yaml"))
+	// The write of the manifest gives the same error, but only after the hook has run and the file is rendered.
+	assert.NoFileExists(t, filepath.Join(templateDir, "hook-ran"))
+	// Rendering the variables would have run their shell command.
+	assert.NoFileExists(t, filepath.Join(dir, "shell-ran"))
+	assert.NoFileExists(t, filepath.Join(rootDir, "file.txt"))
+}
+
+func TestOutputRootRefusesManifestLinkMadeDuringRun(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping because Windows has no ln command")
+	}
+
+	dir := t.TempDir()
+	templateDir := filepath.Join(dir, "template")
+	rootDir := filepath.Join(dir, "root")
+
+	// An after hook runs once the files are rendered and before the manifest is written, so only the write can see the link.
+	writeFiles(t, templateDir, map[string]string{"boilerplate.yml": `
+hooks:
+  after:
+    - command: ln
+      args: ["-s", "../outside.yaml", "{{ outputFolder }}/` + manifest.DefaultManifestFilename + `"]
+`})
+
+	err := runCLI("--template-url", templateDir, "--output-root", rootDir, "--output-folder", rootDir, "--manifest")
+
+	var outsideErr options.OutsideOutputRootErr
+	require.ErrorAs(t, err, &outsideErr)
+	assert.Equal(t, filepath.Join(rootDir, manifest.DefaultManifestFilename), outsideErr.Path)
+	assert.Equal(t, rootDir, outsideErr.Root)
+	assert.Equal(t, templateDir, outsideErr.Template)
+	assert.NoFileExists(t, filepath.Join(dir, "outside.yaml"))
+}
+
 func TestOutputRootAboveOutputFolderWritesManifest(t *testing.T) {
 	t.Parallel()
 
@@ -157,6 +251,42 @@ func TestOutputRootAboveOutputFolderWritesManifest(t *testing.T) {
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(outputDir, "file.txt"))
 	assert.FileExists(t, filepath.Join(outputDir, manifest.DefaultManifestFilename))
+}
+
+func TestNoOutputRootKeepsExecutableBit(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping because Windows has no executable bit")
+	}
+
+	dir := t.TempDir()
+	templateDir := filepath.Join(dir, "template")
+	outputDir := filepath.Join(dir, "output")
+
+	writeFiles(t, templateDir, map[string]string{
+		"boilerplate.yml": "",
+		"rendered.sh":     "#!/bin/sh\n# {{ \"rendered\" }}\n",
+		// The NUL byte makes boilerplate copy the file. Rendering it would fail, because the {{ is never closed.
+		"copied.bin": "\x00{{",
+	})
+
+	executables := []string{"rendered.sh", "copied.bin"}
+	for _, name := range executables {
+		require.NoError(t, os.Chmod(filepath.Join(templateDir, name), 0o755))
+	}
+
+	require.NoError(t, runCLI("--template-url", templateDir, "--output-folder", outputDir))
+
+	rendered, err := os.ReadFile(filepath.Join(outputDir, "rendered.sh"))
+	require.NoError(t, err)
+	assert.Contains(t, string(rendered), "# rendered")
+
+	for _, name := range executables {
+		info, err := os.Stat(filepath.Join(outputDir, name))
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode()&0o100, "the owner can't execute %s, which has mode %s", name, info.Mode())
+	}
 }
 
 func TestOutputRootKeepsExampleOutput(t *testing.T) {
